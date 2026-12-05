@@ -1,0 +1,71 @@
+version: "1.1"
+model:
+  name: cohort_performance
+  label: Account Cohort Performance
+  description: Lifecycle retention, revenue, or delinquency across starting cohorts.
+  tier: operational
+  owner: Revenue & Risk Analytics
+  data_source: primary_warehouse
+  sql_table: fct_account_monthly_snapshots
+  rollup_table: rollup_cohort_additive
+  grain: one_row_per_account_per_snapshot_month
+  primary_key: account_snapshot_id
+  default_time_dimension: snapshot_month
+  as_of_column: snapshot_month
+  freshness:
+    timestamp_column: loaded_at
+    max_staleness_minutes: 1440
+  security:
+    require_tenant_isolation: true
+    tenant_column: tenant_id
+    masked_columns: [customer_email, account_number]
+    rls_policies:
+      - name: tenant_boundary
+        applies_to_roles: ["*"]
+        sql_predicate: "cohort_performance.tenant_id = :ctx_tenant_id"
+      - name: org_hierarchy_scope
+        applies_to_roles: [regional_manager, branch_manager]
+        sql_predicate: "cohort_performance.org_unit_id IN :ctx_allowed_org_units"
+    mandatory_grain_guards:
+      - dimension: contract_term_bucket
+        warning: "Mixing different contract terms or loan tenures can distort lifecycle curves."
+  cohorts:
+    origin_dimension: origin_month
+    age_unit: month
+    age_label: Months Since Start (Age)
+  dimensions:
+    - name: origin_month
+      type: time
+      sql: cohort_performance.origin_month
+      granularity: month
+    - name: snapshot_month
+      type: time
+      sql: cohort_performance.snapshot_month
+      granularity: month
+    - name: contract_term_bucket
+      type: string
+      sql: cohort_performance.contract_term_bucket
+    - name: segment
+      type: string
+      sql: cohort_performance.segment
+    - name: org_unit_id
+      type: string
+      sql: cohort_performance.org_unit_id
+  metrics:
+    - name: active_volume
+      label: Active Volume
+      type: sum
+      sql: cohort_performance.current_balance_usd
+      direction: higher_is_better
+    - name: cohort_loss_or_churn_rate
+      label: Cumulative Loss / Churn Rate (Static Base)
+      type: locked_ratio
+      numerator_sql: SUM(cohort_performance.impaired_or_churned_value)
+      denominator_sql: SUM(cohort_performance.originated_value)
+      denominator_count_sql: SUM(cohort_performance.originated_account_count)
+      denominator_scope: origin_cohort_base
+      min_sample_size_threshold: 100
+      direction: lower_is_better
+      terminology:
+        glossary_refs: [cohort_age, static_origin_base]
+        stakeholder: "Percentage of starting cohort value that churned or became delinquent."

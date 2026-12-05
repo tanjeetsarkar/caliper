@@ -1,0 +1,18 @@
+version: "1.0"
+terms:
+  - id: cohort_age
+    label: Cohort Age (Lifecycle Period)
+    synonyms: ["Months on Book", MOB, Tenure Period, Months Since Signup]
+    owner: Analytics Governance Council
+    audiences:
+      stakeholder: "How long a group has been active since starting, allowing fair comparisons."
+      analyst: "The offset between cohort origin and snapshot date."
+      developer: "Compiled from the configured origin dimension and snapshot column."
+  - id: static_origin_base
+    label: Static Starting Base (Locked Denominator)
+    synonyms: ["Originated Cohort Base", Starting Cohort Size]
+    owner: Finance & Risk Analytics
+    audiences:
+      stakeholder: "Rates use the total starting group even after accounts close or cancel."
+      analyst: "Prevents percentages from drifting as active accounts change."
+      developer: "Compiled as an isolated denominator CTE."

@@ -1,0 +1,8 @@
+version: "1.0"
+timezone: UTC
+data_sources:
+  primary_warehouse:
+    adapter: duckdb
+    path: local_warehouse.duckdb
+defaults:
+  tier: operational

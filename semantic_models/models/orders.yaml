@@ -1,0 +1,55 @@
+version: "1.1"
+model:
+  name: orders
+  label: Orders
+  description: Multi-tenant transactional order facts.
+  tier: operational
+  owner: Data Engineering
+  data_source: primary_warehouse
+  sql_table: fct_orders
+  grain: one_row_per_order
+  primary_key: order_id
+  default_time_dimension: order_date
+  freshness:
+    timestamp_column: order_date
+    max_staleness_minutes: 1440
+  security:
+    require_tenant_isolation: true
+    tenant_column: tenant_id
+    rls_policies:
+      - name: tenant_boundary
+        applies_to_roles: ["*"]
+        sql_predicate: "orders.tenant_id = :ctx_tenant_id"
+      - name: org_hierarchy_scope
+        applies_to_roles: [regional_manager, branch_manager]
+        sql_predicate: "orders.org_unit_id IN :ctx_allowed_org_units"
+    masked_columns: [customer_email, account_number]
+  dimensions:
+    - name: order_date
+      type: time
+      sql: orders.order_date
+      granularity: month
+    - name: region
+      type: string
+      sql: orders.region
+    - name: org_unit_id
+      type: string
+      sql: orders.org_unit_id
+    - name: channel
+      type: string
+      sql: orders.channel
+    - name: customer_email
+      type: string
+      sql: orders.customer_email
+    - name: account_number
+      type: string
+      sql: orders.account_number
+  metrics:
+    - name: order_count
+      type: count
+      sql: orders.order_id
+      direction: higher_is_better
+    - name: revenue
+      type: sum
+      sql: orders.amount
+      direction: higher_is_better
