@@ -1,13 +1,23 @@
 import { createRoot } from "react-dom/client";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+
+import { DashboardView } from "./pages/DashboardView";
 import "./style.css";
 
-function App() {
-  return (
-    <main>
-      <h1>Caliper</h1>
-      <p>Local development API scaffold is ready.</p>
-    </main>
-  );
-}
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      refetchOnWindowFocus: false,
+      retry: 1,
+    },
+  },
+});
 
-createRoot(document.getElementById("app")!).render(<App />);
+const root = document.getElementById("app");
+if (!root) throw new Error("Missing #app root element");
+
+createRoot(root).render(
+  <QueryClientProvider client={queryClient}>
+    <DashboardView />
+  </QueryClientProvider>,
+);

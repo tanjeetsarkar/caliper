@@ -31,12 +31,16 @@ def test_jwt_context_is_frozen_and_requires_security_claims() -> None:
     context = provider.authenticate(_token())
     assert context.tenant_id == "acme_corp"
     assert context.allowed_org_units == frozenset({"BRANCH_401"})
+    assert context.expires_at is not None
+    assert context.expires_at > datetime.now(UTC)
     with pytest.raises(PolicyViolation, match="tenant_id"):
         provider.authenticate(_token(tenant_id=""))
     with pytest.raises(PolicyViolation, match="rls_attributes"):
         provider.authenticate(_token(rls_attributes=None))
     with pytest.raises(PolicyViolation, match="invalid or expired"):
         provider.authenticate("invalid")
+    with pytest.raises(PolicyViolation, match="invalid.*claims"):
+        provider.authenticate(_token(sub="x" * 129))
     with pytest.raises(ValidationError):
         context.tenant_id = "globex_inc"
 

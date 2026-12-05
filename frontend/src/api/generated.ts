@@ -4,6 +4,160 @@
  */
 
 export interface paths {
+    "/api/v1/auth/capabilities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Session Capabilities */
+        get: operations["session_capabilities_api_v1_auth_capabilities_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/local-token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Issue Local Token */
+        post: operations["issue_local_token_api_v1_auth_local_token_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/catalog": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Catalog */
+        get: operations["get_catalog_api_v1_catalog_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/query/execute": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Execute Query */
+        post: operations["execute_query_api_v1_query_execute_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/query/jobs/{job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Query Job */
+        get: operations["get_query_job_api_v1_query_jobs__job_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dashboards": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Dashboards */
+        get: operations["list_dashboards_api_v1_dashboards_get"];
+        put?: never;
+        /** Create Dashboard */
+        post: operations["create_dashboard_api_v1_dashboards_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dashboards/{dashboard_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Update Dashboard */
+        put: operations["update_dashboard_api_v1_dashboards__dashboard_id__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dashboards/{dashboard_id}/annotations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Annotations */
+        get: operations["list_annotations_api_v1_dashboards__dashboard_id__annotations_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/annotations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create Annotation */
+        post: operations["create_annotation_api_v1_annotations_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/healthz": {
         parameters: {
             query?: never;
@@ -25,6 +179,24 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** AnnotationWrite */
+        AnnotationWrite: {
+            /**
+             * Dashboard Id
+             * Format: uuid
+             */
+            dashboard_id: string;
+            /** Target */
+            target: {
+                [key: string]: unknown;
+            };
+            /** Note */
+            note: string;
+            /** Filter Context */
+            filter_context?: {
+                [key: string]: unknown;
+            };
+        };
         /** ComparisonOptions */
         ComparisonOptions: {
             /**
@@ -38,6 +210,140 @@ export interface components {
              * @constant
              */
             mode: "previous_period";
+        };
+        /** DashboardRead */
+        DashboardRead: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Owner Id */
+            owner_id: string;
+            /** Title */
+            title: string;
+            /** Definition */
+            definition: {
+                [key: string]: unknown;
+            };
+            /**
+             * Certification
+             * @enum {string}
+             */
+            certification: "sandbox" | "operational" | "regulated";
+            /** Expires At */
+            expires_at: string | null;
+            /** Created At */
+            created_at?: string | null;
+            /** Updated At */
+            updated_at?: string | null;
+            /** Can Edit */
+            can_edit: boolean;
+        };
+        /** DashboardWrite */
+        DashboardWrite: {
+            /** Title */
+            title: string;
+            /** Definition */
+            definition: {
+                [key: string]: unknown;
+            };
+        };
+        /** HTTPValidationError */
+        HTTPValidationError: {
+            /** Detail */
+            detail?: components["schemas"]["ValidationError"][];
+        };
+        /** LocalTokenRequest */
+        LocalTokenRequest: {
+            /**
+             * Persona
+             * @enum {string}
+             */
+            persona: "acme_analyst" | "acme_executive" | "globex_analyst" | "acme_compliance";
+        };
+        /** MetricDefinition */
+        MetricDefinition: {
+            /** Name */
+            name: string;
+            /** Label */
+            label: string;
+            /** Stakeholder Summary */
+            stakeholder_summary: string;
+            /**
+             * Analyst Guidance
+             * @default null
+             */
+            analyst_guidance: string | null;
+            /**
+             * Formula Human
+             * @default null
+             */
+            formula_human: string | null;
+            /** Glossary Refs */
+            glossary_refs?: string[];
+        };
+        /** Provenance */
+        Provenance: {
+            /** Certification Tier */
+            certification_tier: string;
+            /** Semantic Version */
+            semantic_version: string;
+            /** Model Owner */
+            model_owner: string;
+            /**
+             * As Of Date Applied
+             * @default null
+             */
+            as_of_date_applied: string | null;
+            /**
+             * Data Freshness At
+             * Format: date-time
+             */
+            data_freshness_at: string;
+            /** Freshness Generation */
+            freshness_generation: string;
+            /**
+             * Freshness Status
+             * @enum {string}
+             */
+            freshness_status: "fresh" | "stale";
+            /**
+             * Cache Status
+             * @enum {string}
+             */
+            cache_status: "hit_fresh" | "hit_stale" | "miss" | "coalesced";
+            /**
+             * Served Via Rollup
+             * @default false
+             */
+            served_via_rollup: boolean;
+            /** Execution Ms */
+            execution_ms: number;
+            /** Applied Security Policies */
+            applied_security_policies?: string[];
+            /** Masked Columns Active */
+            masked_columns_active?: string[];
+            /** Metric Definitions */
+            metric_definitions?: components["schemas"]["MetricDefinition"][];
+            /** Compiled Sql Hash */
+            compiled_sql_hash: string;
+        };
+        /** QueryData */
+        QueryData: {
+            /** Schema */
+            schema: components["schemas"]["ResultColumn"][];
+            /** Columns */
+            columns: {
+                [key: string]: (string | number | boolean | null)[];
+            };
+            /** Row Count */
+            row_count: number;
+            /**
+             * Truncated
+             * @default false
+             */
+            truncated: boolean;
         };
         /** QueryDimension */
         QueryDimension: {
@@ -80,42 +386,6 @@ export interface components {
             /** Values */
             values: (string | number | boolean)[];
         };
-        /** QueryOrderBy */
-        QueryOrderBy: {
-            /** Field */
-            field: string;
-            /**
-             * Direction
-             * @default asc
-             * @enum {string}
-             */
-            direction: "asc" | "desc";
-        };
-        /** TimeRange */
-        TimeRange: {
-            /** Dimension */
-            dimension: string;
-            /**
-             * Timezone
-             * @default UTC
-             */
-            timezone: string;
-            /**
-             * Preset
-             * @default null
-             */
-            preset: ("last_7_days" | "last_30_days" | "last_12_months" | "this_month" | "last_month") | null;
-            /**
-             * Start Date
-             * @default null
-             */
-            start_date: string | null;
-            /**
-             * End Date
-             * @default null
-             */
-            end_date: string | null;
-        };
         /** QueryIntent */
         QueryIntent: {
             /**
@@ -153,21 +423,132 @@ export interface components {
             limit: number;
             execution_options?: components["schemas"]["QueryExecutionOptions"];
         };
-        /** Provenance */
-        Provenance: {
-            /** Certification Tier */
-            certification_tier: string;
-            /** Semantic Version */
-            semantic_version: string;
-            /** Model Owner */
-            model_owner: string;
+        /** QueryJob */
+        QueryJob: {
+            /** Job Id */
+            job_id: string;
+            /** Request Id */
+            request_id: string;
             /**
-             * As Of Date Applied
+             * Status
+             * @enum {string}
+             */
+            status: "queued" | "running" | "completed" | "cancelled" | "failed";
+            result?: components["schemas"]["QueryResult"] | null;
+            /** Error Message */
+            error_message?: string | null;
+            /** Created At */
+            created_at?: string | null;
+            /** Completed At */
+            completed_at?: string | null;
+        };
+        /** QueryOrderBy */
+        QueryOrderBy: {
+            /** Field */
+            field: string;
+            /**
+             * Direction
+             * @default asc
+             * @enum {string}
+             */
+            direction: "asc" | "desc";
+        };
+        /** QueryResult */
+        QueryResult: {
+            /** Request Id */
+            request_id: string;
+            /** Trace Id */
+            trace_id: string;
+            /**
+             * Status
+             * @default completed
+             * @constant
+             */
+            status: "completed";
+            /**
+             * State Classification
+             * @enum {string}
+             */
+            state_classification: "data_present" | "syncing_stale" | "true_zero_empty";
+            data: components["schemas"]["QueryData"];
+            /** Ux Warnings */
+            ux_warnings?: components["schemas"]["UXWarning"][];
+            provenance: components["schemas"]["Provenance"];
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at?: string;
+        };
+        /** RatioParts */
+        RatioParts: {
+            /** Numerator Col */
+            numerator_col: string;
+            /** Denominator Col */
+            denominator_col: string;
+            /** Sample Size Col */
+            sample_size_col: string;
+            /**
+             * Min Sample Size Threshold
              * @default null
              */
-            as_of_date_applied: string | null;
-            /** Masked Columns Active */
-            masked_columns_active?: string[];
+            min_sample_size_threshold: number | null;
+        };
+        /** ResultColumn */
+        ResultColumn: {
+            /** Name */
+            name: string;
+            /** Type */
+            type: string;
+            /**
+             * Label
+             * @default null
+             */
+            label: string | null;
+            /**
+             * Format
+             * @default null
+             */
+            format: string | null;
+            /**
+             * Direction
+             * @default null
+             */
+            direction: ("higher_is_better" | "lower_is_better") | null;
+            /** @default null */
+            ratio_parts: components["schemas"]["RatioParts"] | null;
+        };
+        /** SessionCapabilities */
+        SessionCapabilities: {
+            /** Can Create Dashboard */
+            can_create_dashboard: boolean;
+            /** Can Add Annotation */
+            can_add_annotation: boolean;
+        };
+        /** TimeRange */
+        TimeRange: {
+            /** Dimension */
+            dimension: string;
+            /**
+             * Timezone
+             * @default UTC
+             */
+            timezone: string;
+            /**
+             * Preset
+             * @default null
+             */
+            preset: ("last_7_days" | "last_30_days" | "last_12_months" | "this_month" | "last_month") | null;
+            /**
+             * Start Date
+             * @default null
+             */
+            start_date: string | null;
+            /**
+             * End Date
+             * @default null
+             */
+            end_date: string | null;
         };
         /** UXWarning */
         UXWarning: {
@@ -181,37 +562,18 @@ export interface components {
             /** Message */
             message: string;
         };
-        /** QueryResult */
-        QueryResult: {
-            /**
-             * Status
-             * @default completed
-             * @constant
-             */
-            status: "completed";
-            /** Data */
-            data: {
-                [key: string]: unknown;
-            };
-            /** Ux Warnings */
-            ux_warnings?: components["schemas"]["UXWarning"][];
-            provenance: components["schemas"]["Provenance"];
-            /** Compiled Sql */
-            compiled_sql: string;
-            /** Parameters */
-            parameters: {
-                [key: string]: unknown;
-            };
-            /**
-             * Execution Ms
-             * @default 0
-             */
-            execution_ms: number;
-            /**
-             * Created At
-             * Format: date-time
-             */
-            created_at?: string;
+        /** ValidationError */
+        ValidationError: {
+            /** Location */
+            loc: (string | number)[];
+            /** Message */
+            msg: string;
+            /** Error Type */
+            type: string;
+            /** Input */
+            input?: unknown;
+            /** Context */
+            ctx?: Record<string, never>;
         };
         /** SecurityContext */
         SecurityContext: {
@@ -234,6 +596,11 @@ export interface components {
              * @default []
              */
             scopes: string[];
+            /**
+             * Expires At
+             * @default null
+             */
+            expires_at: string | null;
         };
         /** GlossaryAudiences */
         GlossaryAudiences: {
@@ -265,6 +632,323 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    session_capabilities_api_v1_auth_capabilities_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionCapabilities"];
+                };
+            };
+        };
+    };
+    issue_local_token_api_v1_auth_local_token_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LocalTokenRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_catalog_api_v1_catalog_get: {
+        parameters: {
+            query?: {
+                search?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    execute_query_api_v1_query_execute_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["QueryIntent"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QueryResult"] | components["schemas"]["QueryJob"];
+                };
+            };
+            /** @description Background query accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QueryJob"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_query_job_api_v1_query_jobs__job_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QueryJob"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_dashboards_api_v1_dashboards_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DashboardRead"][];
+                };
+            };
+        };
+    };
+    create_dashboard_api_v1_dashboards_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DashboardWrite"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DashboardRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_dashboard_api_v1_dashboards__dashboard_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                dashboard_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DashboardWrite"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DashboardRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_annotations_api_v1_dashboards__dashboard_id__annotations_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                dashboard_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    }[];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_annotation_api_v1_annotations_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AnnotationWrite"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     healthz_healthz_get: {
         parameters: {
             query?: never;

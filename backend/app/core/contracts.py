@@ -1,6 +1,6 @@
 from calendar import monthrange
 from datetime import UTC, date, datetime, timedelta
-from typing import Any, Literal
+from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -9,11 +9,12 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 class SecurityContext(BaseModel):
     model_config = ConfigDict(frozen=True)
 
-    subject: str
-    tenant_id: str = Field(min_length=1)
+    subject: str = Field(min_length=1, max_length=128)
+    tenant_id: str = Field(min_length=1, max_length=128)
     roles: frozenset[str] = frozenset()
     allowed_org_units: frozenset[str] = frozenset()
     scopes: frozenset[str] = frozenset()
+    expires_at: datetime | None = None
 
     @field_validator("tenant_id")
     @classmethod
@@ -114,11 +115,17 @@ class QueryExecutionOptions(BaseModel):
     priority: Literal["interactive", "background"] = "interactive"
     timeout_ms: int = Field(default=15000, ge=1, le=120000)
 
+    @model_validator(mode="after")
+    def validate_interactive_timeout(self) -> "QueryExecutionOptions":
+        if self.priority == "interactive" and self.timeout_ms > 15000:
+            raise ValueError("interactive queries have a 15000 ms timeout limit")
+        return self
+
 
 class QueryIntent(BaseModel):
-    client_request_id: str | None = None
-    source_surface: str = "api"
-    model: str
+    client_request_id: str | None = Field(default=None, min_length=1, max_length=128)
+    source_surface: str = Field(default="api", min_length=1, max_length=64)
+    model: str = Field(min_length=1, max_length=128)
     metrics: list[str] = Field(min_length=1)
     dimensions: list[QueryDimension] = Field(default_factory=list)
     time_range: TimeRange | None = None
@@ -142,12 +149,67 @@ class UXWarning(BaseModel):
     message: str
 
 
+class RatioParts(BaseModel):
+    numerator_col: str
+    denominator_col: str
+    sample_size_col: str
+    min_sample_size_threshold: int | None = None
+
+
+class ResultColumn(BaseModel):
+    name: str
+    type: str
+    label: str | None = None
+    format: str | None = None
+    direction: Literal["higher_is_better", "lower_is_better"] | None = None
+    ratio_parts: RatioParts | None = None
+
+
+QueryValue = str | int | float | bool | None
+
+
+class QueryData(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    schema_: list[ResultColumn] = Field(alias="schema")
+    columns: dict[str, list[QueryValue]]
+    row_count: int = Field(ge=0)
+    truncated: bool = False
+
+    @model_validator(mode="after")
+    def validate_columns(self) -> "QueryData":
+        names = [column.name for column in self.schema_]
+        if len(set(names)) != len(names) or set(names) != set(self.columns):
+            raise ValueError("schema and data columns must have the same unique names")
+        if any(len(values) != self.row_count for values in self.columns.values()):
+            raise ValueError("each data column must contain row_count values")
+        return self
+
+
+class MetricDefinition(BaseModel):
+    name: str
+    label: str
+    stakeholder_summary: str
+    analyst_guidance: str | None = None
+    formula_human: str | None = None
+    glossary_refs: list[str] = Field(default_factory=list)
+
+
 class Provenance(BaseModel):
     certification_tier: str
     semantic_version: str
     model_owner: str
     as_of_date_applied: date | None = None
+    data_freshness_at: datetime
+    freshness_generation: str
+    freshness_status: Literal["fresh", "stale"]
+    cache_status: Literal["hit_fresh", "hit_stale", "miss", "coalesced"]
+    served_via_rollup: bool = False
+    execution_ms: float = Field(ge=0)
+    applied_security_policies: list[str] = Field(default_factory=list)
     masked_columns_active: list[str] = Field(default_factory=list)
+    metric_definitions: list[MetricDefinition] = Field(default_factory=list)
+    compiled_sql_hash: str
 
 
 class GlossaryAudiences(BaseModel):
@@ -165,11 +227,21 @@ class GlossaryTerm(BaseModel):
 
 
 class QueryResult(BaseModel):
+    request_id: str
+    trace_id: str
     status: Literal["completed"] = "completed"
-    data: dict[str, Any]
+    state_classification: Literal["data_present", "syncing_stale", "true_zero_empty"]
+    data: QueryData
     ux_warnings: list[UXWarning] = Field(default_factory=list)
     provenance: Provenance
-    compiled_sql: str
-    parameters: dict[str, Any]
-    execution_ms: float = 0.0
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
+class QueryJob(BaseModel):
+    job_id: str
+    request_id: str
+    status: Literal["queued", "running", "completed", "cancelled", "failed"]
+    result: QueryResult | None = None
+    error_message: str | None = None
+    created_at: datetime | None = None
+    completed_at: datetime | None = None

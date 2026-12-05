@@ -1,5 +1,21 @@
 version: "1.0"
 terms:
+  - id: order_count
+    label: Orders
+    synonyms: ["Order Count"]
+    owner: Data Engineering
+    audiences:
+      stakeholder: "Number of orders in the selected period and authorized scope."
+      analyst: "Count of non-null order IDs at order grain."
+      developer: "COUNT of order_id after tenant, territory, and query filters."
+  - id: revenue
+    label: Revenue
+    synonyms: ["Order Revenue", "Order Amount"]
+    owner: Data Engineering
+    audiences:
+      stakeholder: "Total order amount in the selected period and authorized scope."
+      analyst: "Sum of order amounts at order grain; compare equivalent periods."
+      developer: "SUM of orders.amount after tenant, territory, and query filters."
   - id: cohort_age
     label: Cohort Age (Lifecycle Period)
     synonyms: ["Months on Book", MOB, Tenure Period, Months Since Signup]
@@ -16,3 +32,11 @@ terms:
       stakeholder: "Rates use the total starting group even after accounts close or cancel."
       analyst: "Prevents percentages from drifting as active accounts change."
       developer: "Compiled as an isolated denominator CTE."
+  - id: active_volume
+    label: Active Cohort Balance
+    synonyms: ["Active Volume", Current Cohort Balance]
+    owner: Revenue & Risk Analytics
+    audiences:
+      stakeholder: "Outstanding balance still active in a cohort at the selected snapshot month."
+      analyst: "Sum of current account balance at snapshot grain; compare only across equivalent cohorts."
+      developer: "Additive snapshot metric backed by current_balance_usd."

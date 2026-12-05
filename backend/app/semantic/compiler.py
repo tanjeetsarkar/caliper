@@ -118,13 +118,12 @@ class SemanticCompiler:
             params["p_time_end"] = end_date
 
         metric_specs = [metrics[name] for name in intent.metrics]
-        if any(metric.get("type") == "locked_ratio" for metric in metric_specs):
+        locked_metrics = [metric for metric in metric_specs if metric.get("type") == "locked_ratio"]
+        if locked_metrics:
             if intent.comparison.enabled:
                 raise ModelValidationError("period comparisons are not supported for locked ratios")
-            if len(metric_specs) != 1 or metric_specs[0].get("type") != "locked_ratio":
-                raise ModelValidationError(
-                    "locked_ratio queries currently require one ratio metric"
-                )
+            if len(locked_metrics) > 1:
+                raise ModelValidationError("queries currently support one locked_ratio metric")
             if time_range is not None and intent.time_range is not None:
                 where.extend(
                     self._time_range_predicates(
@@ -133,9 +132,9 @@ class SemanticCompiler:
                         params,
                     )
                 )
-            query = self._locked_ratio_query(
+            ratio_query = self._locked_ratio_query(
                 model,
-                metric_specs[0],
+                locked_metrics[0],
                 query_dimensions,
                 dimensions,
                 alias,
@@ -143,6 +142,29 @@ class SemanticCompiler:
                 params,
                 masked,
                 intent,
+            )
+            aggregate_metrics = [
+                metric for metric in metric_specs if metric.get("type") != "locked_ratio"
+            ]
+            query = (
+                self._combine_locked_ratio_query(
+                    ratio_query,
+                    self._aggregate_query(
+                        model,
+                        aggregate_metrics,
+                        query_dimensions,
+                        dimensions,
+                        alias,
+                        where,
+                        params,
+                        masked,
+                    ),
+                    query_dimensions,
+                    locked_metrics[0],
+                    aggregate_metrics,
+                )
+                if aggregate_metrics
+                else ratio_query
             )
         elif intent.comparison.enabled:
             if time_range is None or intent.time_range is None:
@@ -195,13 +217,9 @@ class SemanticCompiler:
         allowed_order_fields = {dimension.name for dimension in query_dimensions} | set(
             intent.metrics
         )
-        if any(metric.get("type") == "locked_ratio" for metric in metric_specs):
+        for metric in locked_metrics:
             allowed_order_fields.update(
-                {
-                    f"__num_{metric_specs[0]['name']}",
-                    f"__den_{metric_specs[0]['name']}",
-                    f"__n_{metric_specs[0]['name']}",
-                }
+                {f"__num_{metric['name']}", f"__den_{metric['name']}", f"__n_{metric['name']}"}
             )
         if intent.comparison.enabled:
             allowed_order_fields.update(
@@ -220,6 +238,71 @@ class SemanticCompiler:
         if ";" in sql:
             raise ModelValidationError("compiled SQL must contain a single statement")
         return CompiledQuery(sql, params, masked)
+
+    @staticmethod
+    def _combine_locked_ratio_query(
+        ratio_query: exp.Select,
+        aggregate_query: exp.Select,
+        query_dimensions: list[QueryDimension],
+        ratio_metric: dict[str, Any],
+        aggregate_metrics: list[dict[str, Any]],
+    ) -> exp.Select:
+        ratio_name = ratio_metric["name"]
+        join_keys = [dimension.name for dimension in query_dimensions]
+        if not join_keys:
+            raise ModelValidationError("mixed locked_ratio queries require result dimensions")
+        join_condition = exp.and_(
+            *[
+                exp.column(key, table="locked_metrics").eq(
+                    exp.column(key, table="aggregate_metrics")
+                )
+                for key in join_keys
+            ]
+        )
+        columns: list[exp.Expression] = [
+            exp.column(dimension.name, table="locked_metrics").as_(dimension.name)
+            for dimension in query_dimensions
+        ]
+        columns.extend(
+            exp.column(name, table="locked_metrics").as_(name)
+            for name in (
+                ratio_name,
+                f"__num_{ratio_name}",
+                f"__den_{ratio_name}",
+                f"__n_{ratio_name}",
+            )
+        )
+        columns.extend(
+            exp.column(metric["name"], table="aggregate_metrics").as_(metric["name"])
+            for metric in aggregate_metrics
+        )
+        query = exp.select(*columns).from_(exp.to_table("locked_metrics"))
+        query.set(
+            "joins",
+            [
+                exp.Join(
+                    this=exp.to_table("aggregate_metrics"),
+                    on=join_condition,
+                    kind="INNER",
+                )
+            ],
+        )
+        query.set(
+            "with_",
+            exp.With(
+                expressions=[
+                    exp.CTE(
+                        this=ratio_query,
+                        alias=exp.TableAlias(this=exp.to_identifier("locked_metrics")),
+                    ),
+                    exp.CTE(
+                        this=aggregate_query,
+                        alias=exp.TableAlias(this=exp.to_identifier("aggregate_metrics")),
+                    ),
+                ]
+            ),
+        )
+        return query
 
     def _aggregate_query(
         self,
@@ -251,6 +334,10 @@ class SemanticCompiler:
         query = self._base_select(model, alias, selected, where)
         if groups:
             query = query.group_by(*groups)
+        else:
+            query = query.having(
+                exp.GT(this=exp.Count(this=exp.Star()), expression=exp.Literal.number(0))
+            )
         return query
 
     def _comparison_query(
@@ -348,7 +435,7 @@ class SemanticCompiler:
                     previous_value.as_(f"__previous_{name}"),
                     delta.as_(f"__delta_{name}"),
                     exp.Div(
-                        this=delta.copy(),
+                        this=exp.Paren(this=delta.copy()),
                         expression=exp.Nullif(
                             this=previous_value.copy(), expression=exp.Literal.number(0)
                         ),
@@ -362,7 +449,7 @@ class SemanticCompiler:
                 exp.Join(
                     this=exp.to_table("previous_period"),
                     on=join_condition,
-                    join_type="LEFT",
+                    side="LEFT",
                 )
             ],
         )
@@ -573,7 +660,7 @@ class SemanticCompiler:
                     for key in join_keys
                 ]
             ),
-            join_type="INNER",
+            kind="INNER",
         )
         final_columns: list[exp.Expression] = []
         for dimension in query_dimensions:
@@ -679,7 +766,7 @@ class SemanticCompiler:
             return exp.Count(this=column)
         if metric_type == "count_distinct":
             column = SemanticCompiler._metric_column(metric, alias, masked)
-            return exp.Count(this=column, distinct=True)
+            return exp.Count(this=exp.Distinct(expressions=[column]))
         if metric_type in {"sum", "avg"}:
             column = SemanticCompiler._metric_column(metric, alias, masked)
             constructor = exp.Sum if metric_type == "sum" else exp.Avg
@@ -702,6 +789,12 @@ class SemanticCompiler:
                 column.set("table", exp.to_identifier(alias))
             return expression
         raise ModelValidationError(f"unsupported aggregate metric type: {metric_type}")
+
+    @staticmethod
+    def metric_formula(metric: dict[str, Any], alias: str) -> str:
+        if metric.get("type") == "locked_ratio":
+            return f"{metric['numerator_sql']} / NULLIF({metric['denominator_sql']}, 0)"
+        return SemanticCompiler._metric_expression(metric, alias, []).sql(dialect="duckdb")
 
     @staticmethod
     def _metric_column(metric: dict[str, Any], alias: str, masked: list[str]) -> exp.Expression:

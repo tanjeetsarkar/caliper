@@ -1,20 +1,34 @@
+import asyncio
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 import duckdb
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.utils import get_openapi
 from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
+from app.adapters.chaos_wrapper import ChaosWarehouseAdapter
+from app.adapters.duckdb_adapter import DuckDBAdapter
+from app.api.v1.auth import router as auth_router
+from app.api.v1.catalog import router as catalog_router
+from app.api.v1.dashboards import router as dashboards_router
+from app.api.v1.query import router as query_router
 from app.config import get_settings
 from app.core.contracts import GlossaryTerm, QueryIntent, QueryResult, SecurityContext
+from app.core.protocols import WarehouseAdapter
+from app.gateway.auth import JWTAuthProvider
+from app.router.executor import QueryExecutor
+from app.router.job_queue import PostgresJobQueue, run_worker
 from app.semantic.loader import SemanticLoader
 
 settings = get_settings()
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
@@ -25,8 +39,45 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         raise FileNotFoundError(f"DuckDB warehouse has not been seeded: {duckdb_path}")
     app.state.semantic = semantic
     app.state.metadata_engine = create_async_engine(settings.metadata_db_url, pool_pre_ping=True)
-    yield
-    await app.state.metadata_engine.dispose()
+    app.state.warehouse = DuckDBAdapter(duckdb_path, read_only=True)
+    query_warehouse: WarehouseAdapter = app.state.warehouse
+    if settings.chaos_latency_ms:
+        query_warehouse = ChaosWarehouseAdapter(
+            query_warehouse, settings.chaos_latency_ms, settings.environment
+        )
+    app.state.query_executor = QueryExecutor(
+        semantic,
+        query_warehouse,
+        app.state.metadata_engine,
+        duckdb_path,
+    )
+    app.state.job_queue = PostgresJobQueue(app.state.metadata_engine, semantic.semantic_version)
+    async with app.state.metadata_engine.begin() as connection:
+        await connection.execute(
+            text(
+                """
+                INSERT INTO tenants (id, name)
+                VALUES ('acme_corp', 'Acme Corporation'), ('globex_inc', 'Globex Incorporated')
+                ON CONFLICT (id) DO NOTHING
+                """
+            )
+        )
+    await app.state.job_queue.recover()
+    worker = asyncio.create_task(run_worker(app.state.job_queue, app.state.query_executor))
+    worker.add_done_callback(_report_worker_exit)
+    try:
+        yield
+    finally:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+        await app.state.query_executor.close()
+        app.state.warehouse.close()
+        await app.state.metadata_engine.dispose()
+
+
+def _report_worker_exit(worker: asyncio.Task[None]) -> None:
+    if not worker.cancelled() and worker.exception() is not None:
+        logger.error("Background query worker exited: %r", worker.exception())
 
 
 class CaliperFastAPI(FastAPI):
@@ -54,6 +105,20 @@ class CaliperFastAPI(FastAPI):
 
 
 app = CaliperFastAPI(title="Caliper API", version="0.1.0", lifespan=lifespan)
+app.state.settings = settings
+app.state.auth = JWTAuthProvider(settings.jwt_secret.get_secret_value(), settings.jwt_algorithm)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173"],
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PUT", "DELETE"],
+    allow_headers=["Authorization", "Content-Type", "X-Trace-ID"],
+    expose_headers=["X-Trace-ID"],
+)
+app.include_router(auth_router)
+app.include_router(catalog_router)
+app.include_router(query_router)
+app.include_router(dashboards_router)
 
 
 @app.get("/healthz")

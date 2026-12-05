@@ -15,6 +15,9 @@ class JobQueue(Protocol):
 
 class WarehouseAdapter(Protocol):
     def execute(self, sql: str, parameters: dict[str, Any]) -> list[dict[str, Any]]: ...
+    async def execute_cancellable(
+        self, sql: str, parameters: dict[str, Any]
+    ) -> list[dict[str, Any]]: ...
     def close(self) -> None: ...
 
 

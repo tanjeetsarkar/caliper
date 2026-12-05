@@ -1,4 +1,5 @@
 from pathlib import Path
+from uuid import uuid4
 
 import duckdb
 
@@ -16,7 +17,10 @@ def seed(database_path: str | Path) -> dict[str, int]:
     path = Path(database_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     connection = duckdb.connect(str(path))
+    transaction_started = False
     try:
+        connection.execute("BEGIN TRANSACTION")
+        transaction_started = True
         connection.execute(
             """
             CREATE OR REPLACE TABLE fct_orders AS
@@ -111,15 +115,54 @@ def seed(database_path: str | Path) -> dict[str, int]:
             GROUP BY ALL
             """
         )
-        return {
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS caliper_ingestion_watermarks (
+                source_table VARCHAR PRIMARY KEY,
+                generation VARCHAR NOT NULL,
+                published_at TIMESTAMPTZ NOT NULL,
+                rollup_table VARCHAR,
+                rollup_generation VARCHAR
+            )
+            """
+        )
+        orders_generation = str(uuid4())
+        cohort_generation = str(uuid4())
+        connection.execute(
+            """
+            INSERT INTO caliper_ingestion_watermarks
+                (source_table, generation, published_at, rollup_table, rollup_generation)
+            VALUES
+                ('fct_orders', $orders_generation, CURRENT_TIMESTAMP, NULL, NULL),
+                ('fct_account_monthly_snapshots', $cohort_generation, CURRENT_TIMESTAMP,
+                 'rollup_cohort_additive', $cohort_generation)
+            ON CONFLICT (source_table) DO UPDATE SET
+                generation = EXCLUDED.generation,
+                published_at = EXCLUDED.published_at,
+                rollup_table = EXCLUDED.rollup_table,
+                rollup_generation = EXCLUDED.rollup_generation
+            """,
+            {
+                "orders_generation": orders_generation,
+                "cohort_generation": cohort_generation,
+            },
+        )
+        counts = {
             "fct_orders": _count_rows(connection, "fct_orders"),
             "fct_account_monthly_snapshots": _count_rows(
                 connection, "fct_account_monthly_snapshots"
             ),
             "rollup_cohort_additive": _count_rows(connection, "rollup_cohort_additive"),
         }
+        connection.execute("COMMIT")
+        transaction_started = False
+        return counts
     finally:
-        connection.close()
+        try:
+            if transaction_started:
+                connection.execute("ROLLBACK")
+        finally:
+            connection.close()
 
 
 if __name__ == "__main__":

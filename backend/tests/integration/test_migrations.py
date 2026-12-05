@@ -1,0 +1,108 @@
+import uuid
+
+import pytest
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
+
+
+@pytest.mark.asyncio
+async def test_phase2_upgrade_preserves_existing_metadata(
+    empty_metadata_engine, apply_migrations
+) -> None:
+    dashboard_id = uuid.uuid4()
+    annotation_id = uuid.uuid4()
+    job_id = uuid.uuid4()
+    audit_id = uuid.uuid4()
+    async with empty_metadata_engine.begin() as connection:
+        await connection.run_sync(apply_migrations, ("0001_phase0_metadata.py",))
+        await connection.execute(
+            text("INSERT INTO tenants (id, name) VALUES ('acme_corp', 'Acme')")
+        )
+        await connection.execute(
+            text(
+                "INSERT INTO dashboards (id, tenant_id, owner_id, title, definition) "
+                "VALUES (:id, 'acme_corp', 'owner', 'Existing', '{\"filter\":\"north\"}')"
+            ),
+            {"id": dashboard_id},
+        )
+        await connection.execute(
+            text(
+                "INSERT INTO annotations (id, tenant_id, dashboard_id, author_id, target, body) "
+                "VALUES (:id, 'acme_corp', :dashboard_id, 'owner', '{\"metric\":\"revenue\"}', "
+                "'Keep this note')"
+            ),
+            {"id": annotation_id, "dashboard_id": dashboard_id},
+        )
+        await connection.execute(
+            text(
+                "INSERT INTO async_jobs (id, tenant_id, priority, payload) "
+                "VALUES (:id, 'acme_corp', '10', '{\"model\":\"orders\"}')"
+            ),
+            {"id": job_id},
+        )
+        await connection.execute(
+            text(
+                "INSERT INTO query_audit_logs "
+                "(id, tenant_id, subject_id, model_name, request_id, status, details) "
+                "VALUES (:id, 'acme_corp', 'owner', 'orders', 'old-request', 'completed', "
+                "'{\"old\":\"record\"}')"
+            ),
+            {"id": audit_id},
+        )
+        await connection.run_sync(apply_migrations, ("0002_phase2_query_metadata.py",))
+
+        dashboard = (
+            await connection.execute(
+                text(
+                    "SELECT title, definition, certification, expires_at FROM dashboards "
+                    "WHERE id=:id"
+                ),
+                {"id": dashboard_id},
+            )
+        ).one()
+        assert tuple(dashboard) == ("Existing", {"filter": "north"}, "sandbox", None)
+        annotation = (
+            await connection.execute(
+                text("SELECT body, target, filter_context FROM annotations WHERE id=:id"),
+                {"id": annotation_id},
+            )
+        ).one()
+        assert tuple(annotation) == ("Keep this note", {"metric": "revenue"}, {})
+        job = (
+            await connection.execute(
+                text(
+                    "SELECT status, subject_id, request_id, payload, error_message FROM async_jobs "
+                    "WHERE id=:id"
+                ),
+                {"id": job_id},
+            )
+        ).one()
+        assert tuple(job) == (
+            "failed",
+            "legacy_unattributed",
+            str(job_id),
+            {"model": "orders"},
+            "Legacy job cannot be safely resumed without an authenticated subject.",
+        )
+        audit = (
+            await connection.execute(
+                text(
+                    "SELECT request_id, details, semantic_version FROM query_audit_logs "
+                    "WHERE id=:id"
+                ),
+                {"id": audit_id},
+            )
+        ).one()
+        assert tuple(audit) == ("old-request", {"old": "record"}, "unknown")
+
+        async with connection.begin_nested() as savepoint:
+            with pytest.raises(IntegrityError):
+                await connection.execute(
+                    text(
+                        "INSERT INTO approval_requests "
+                        "(id, tenant_id, maker_user_id, checker_user_id, payload) "
+                        "VALUES (:id, 'acme_corp', 'owner', 'owner', '{}')"
+                    ),
+                    {"id": uuid.uuid4()},
+                )
+            await savepoint.rollback()

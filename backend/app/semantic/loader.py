@@ -64,6 +64,24 @@ class SemanticLoader:
                     f"glossary term {term['id']} requires all three audience definitions"
                 )
             term_ids.add(term["id"])
+        for model_name, model in loaded.items():
+            for metric in model["metrics"]:
+                terminology = metric.get("terminology", {})
+                if not isinstance(terminology, dict):
+                    raise ModelValidationError(
+                        f"{model_name}.{metric['name']}: terminology must be a mapping"
+                    )
+                refs = terminology.get("glossary_refs", [])
+                if not isinstance(refs, list) or not all(isinstance(ref, str) for ref in refs):
+                    raise ModelValidationError(
+                        f"{model_name}.{metric['name']}: glossary_refs must be a list of strings"
+                    )
+                unknown = sorted(set(refs) - term_ids)
+                if unknown:
+                    raise ModelValidationError(
+                        f"{model_name}.{metric['name']}: "
+                        f"unknown glossary terms: {', '.join(unknown)}"
+                    )
         self.models = loaded
         self.semantic_version = self._semantic_sha()
         return self

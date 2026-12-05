@@ -46,10 +46,20 @@ model:
       sql: orders.account_number
   metrics:
     - name: order_count
+      label: Orders
       type: count
       sql: orders.order_id
       direction: higher_is_better
+      terminology:
+        glossary_refs: [order_count]
+        stakeholder: "Number of orders in the selected period and authorized scope."
+        analyst: "Count of non-null order IDs at order grain."
     - name: revenue
+      label: Revenue
       type: sum
       sql: orders.amount
       direction: higher_is_better
+      terminology:
+        glossary_refs: [revenue]
+        stakeholder: "Total order amount in the selected period and authorized scope."
+        analyst: "Sum of order amounts at order grain; compare equivalent periods."

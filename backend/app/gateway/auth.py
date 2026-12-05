@@ -1,6 +1,8 @@
+from datetime import UTC, datetime
 from typing import Any
 
 import jwt
+from pydantic import ValidationError
 
 from app.core.contracts import SecurityContext
 from app.core.errors import PolicyViolation
@@ -42,10 +44,18 @@ class JWTAuthProvider:
         subject = claims.get("sub")
         if not isinstance(subject, str) or not subject:
             raise PolicyViolation("JWT is missing required subject")
-        return SecurityContext(
-            subject=subject,
-            tenant_id=tenant_id,
-            roles=frozenset(roles),
-            allowed_org_units=frozenset(allowed),
-            scopes=frozenset(scopes),
-        )
+        try:
+            expires_at = datetime.fromtimestamp(int(claims["exp"]), UTC)
+        except (ValueError, TypeError, OverflowError, OSError) as exc:
+            raise PolicyViolation("JWT has an invalid expiration") from exc
+        try:
+            return SecurityContext(
+                subject=subject,
+                tenant_id=tenant_id,
+                roles=frozenset(roles),
+                allowed_org_units=frozenset(allowed),
+                scopes=frozenset(scopes),
+                expires_at=expires_at,
+            )
+        except ValidationError as exc:
+            raise PolicyViolation("invalid JWT security claims") from exc

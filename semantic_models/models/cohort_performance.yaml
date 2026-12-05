@@ -8,6 +8,27 @@ model:
   data_source: primary_warehouse
   sql_table: fct_account_monthly_snapshots
   rollup_table: rollup_cohort_additive
+  rollup_dimensions:
+    - origin_month
+    - snapshot_month
+    - org_unit_id
+    - contract_term_bucket
+    - segment
+  rollup_grouping_columns:
+    - tenant_id
+    - origin_month
+    - snapshot_month
+    - org_unit_id
+    - contract_term_bucket
+    - segment
+  rollup_additive_columns:
+    - current_balance_usd
+    - originated_value
+    - originated_account_count
+    - impaired_or_churned_value
+  rollup_metrics:
+    - active_volume
+    - cohort_loss_or_churn_rate
   grain: one_row_per_account_per_snapshot_month
   primary_key: account_snapshot_id
   default_time_dimension: snapshot_month
@@ -57,6 +78,10 @@ model:
       type: sum
       sql: cohort_performance.current_balance_usd
       direction: higher_is_better
+      terminology:
+        glossary_refs: [active_volume]
+        stakeholder: "Outstanding balance still active in a cohort at the selected snapshot month."
+        analyst: "Sum of current account balance at snapshot grain; compare equivalent cohorts."
     - name: cohort_loss_or_churn_rate
       label: Cumulative Loss / Churn Rate (Static Base)
       type: locked_ratio
@@ -69,3 +94,4 @@ model:
       terminology:
         glossary_refs: [cohort_age, static_origin_base]
         stakeholder: "Percentage of starting cohort value that churned or became delinquent."
+        analyst: "Cumulative impaired or churned value divided by the locked originated cohort value."
