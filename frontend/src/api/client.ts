@@ -30,6 +30,7 @@ export interface Catalog {
     metrics: Array<{
       name: string;
       label: string;
+      type: string;
       direction: "higher_is_better" | "lower_is_better" | null;
       terminology: Record<string, string | string[]>;
     }>;
@@ -44,6 +45,80 @@ export interface AnnotationRecord {
   target: Record<string, unknown>;
   note: string;
   filter_context: Record<string, unknown>;
+}
+
+export interface MetricDraftInput {
+  model: string;
+  name: string;
+  label: string;
+  source_metric: string;
+  aggregation: "sum" | "avg";
+  owner: string;
+  stakeholder_summary: string;
+  analyst_guidance: string;
+  glossary_refs: string[];
+}
+
+export interface MetricDraftRecord {
+  id: string;
+  model: string;
+  name: string;
+  status: string;
+  definition: Record<string, unknown>;
+}
+
+export interface ApprovalRecord {
+  id: string;
+  artifact_type: string;
+  artifact_ref: string | null;
+  maker_user_id: string;
+  checker_user_id: string | null;
+  status: string;
+  diff_summary_json: Record<string, unknown>;
+  decision_notes: string | null;
+}
+
+export interface FrozenSnapshotRecord {
+  id: string;
+  model_name: string;
+  as_of_date: string;
+  semantic_version: string;
+  created_by: string;
+  created_at: string;
+  generation: string | null;
+  result_checksum: string | null;
+}
+
+export interface ReconciliationRecord {
+  id: string;
+  model_name: string;
+  metric_name: string | null;
+  legacy_source_label: string | null;
+  period_label: string | null;
+  legacy_value: string | number | null;
+  caliper_value: string | number | null;
+  status: string;
+  decision_by: string | null;
+  decision_note: string | null;
+  semantic_version: string | null;
+  generation: string | null;
+}
+
+export interface SloMetric {
+  value: number | null;
+  target?: number;
+  alert_threshold?: number;
+  state?: "measured" | "unknown" | "breached";
+  target_window_days?: number;
+  window_business_days?: number;
+}
+
+export interface SloHealth {
+  window: { days: number; timezone: string };
+  system: Record<string, SloMetric>;
+  governance: Record<string, SloMetric>;
+  adoption: Record<string, SloMetric>;
+  alerts: string[];
 }
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
@@ -94,29 +169,7 @@ async function request<T>(
       setAccessToken(null);
       window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
     }
-    const traceId = response.headers.get("X-Trace-ID") ?? undefined;
-    const body: unknown = await response.json().catch(() => null);
-    const detail =
-      typeof body === "object" && body !== null && "detail" in body
-        ? (body as { detail: unknown }).detail
-        : body;
-    const message =
-      typeof detail === "string"
-        ? detail
-        : typeof detail === "object" &&
-            detail !== null &&
-            "message" in detail &&
-            typeof detail.message === "string"
-          ? detail.message
-          : `Request failed (${response.status}).`;
-    const detailTrace =
-      typeof detail === "object" &&
-      detail !== null &&
-      "trace_id" in detail &&
-      typeof detail.trace_id === "string"
-        ? detail.trace_id
-        : traceId;
-    throw new ApiError(message, response.status, detailTrace);
+    throw await apiErrorFromResponse(response);
   }
   return (await response.json()) as T;
 }
@@ -234,4 +287,225 @@ export function createAnnotation(
       filter_context: filterContext,
     }),
   });
+}
+
+export function createMetricDraft(payload: MetricDraftInput): Promise<MetricDraftRecord> {
+  return request<MetricDraftRecord>("/api/v1/drafts", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchMetricDrafts(signal?: AbortSignal): Promise<MetricDraftRecord[]> {
+  return request<MetricDraftRecord[]>("/api/v1/drafts", { signal });
+}
+
+export function previewMetricDraft(
+  draftId: string,
+  intent: QueryIntent,
+  signal?: AbortSignal,
+): Promise<QueryResult> {
+  return request<QueryResult>(`/api/v1/drafts/${encodeURIComponent(draftId)}/preview`, {
+    method: "POST",
+    body: JSON.stringify({ intent }),
+    signal,
+  });
+}
+
+export async function exportMetricDraftYaml(draftId: string): Promise<string> {
+  const token = getAccessToken();
+  if (!token) throw new ApiError("Sign in to continue.", 401);
+  const response = await fetch(
+    `${API_BASE}/api/v1/drafts/${encodeURIComponent(draftId)}/export`,
+    { method: "POST", headers: { Authorization: `Bearer ${token}` } },
+  );
+  if (!response.ok) {
+    if (response.status === 401 && getAccessToken() === token) {
+      setAccessToken(null);
+      window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
+    }
+    throw await apiErrorFromResponse(response);
+  }
+  return response.text();
+}
+
+export function proposeMetricDraft(
+  draftId: string,
+  title: string,
+  idempotencyKey: string,
+): Promise<{ status: string; approval_id?: string; pull_request_url?: string }> {
+  return request(`/api/v1/drafts/${encodeURIComponent(draftId)}/propose`, {
+    method: "POST",
+    headers: { "Idempotency-Key": idempotencyKey },
+    body: JSON.stringify({ title }),
+  });
+}
+
+export function fetchApprovals(signal?: AbortSignal): Promise<ApprovalRecord[]> {
+  return request<ApprovalRecord[]>("/api/v1/approvals", { signal });
+}
+
+export function decideApproval(
+  id: string,
+  decision: "approved" | "rejected",
+  note: string,
+): Promise<{ id: string; status: string }> {
+  return request(`/api/v1/approvals/${encodeURIComponent(id)}/decision`, {
+    method: "POST",
+    body: JSON.stringify({ decision, note }),
+  });
+}
+
+export function createFrozenSnapshot(
+  intent: QueryIntent,
+): Promise<{ approval_id: string; status: string }> {
+  return request("/api/v1/snapshots", {
+    method: "POST",
+    body: JSON.stringify({ intent }),
+  });
+}
+
+export function fetchFrozenSnapshots(signal?: AbortSignal): Promise<FrozenSnapshotRecord[]> {
+  return request<FrozenSnapshotRecord[]>("/api/v1/snapshots", { signal });
+}
+
+export function fetchFrozenSnapshot(
+  id: string,
+  signal?: AbortSignal,
+): Promise<{ id: string; payload: QueryResult; semantic_version: string; generation: string }> {
+  return request<{
+    id: string;
+    payload: QueryResult;
+    semantic_version: string;
+    generation: string;
+  }>(`/api/v1/snapshots/${encodeURIComponent(id)}`, { signal });
+}
+
+export function createReconciliation(payload: {
+  intent: QueryIntent;
+  metric_name: string;
+  legacy_source_label: string;
+  period_label: string;
+  legacy_timezone: string;
+  legacy_value: string;
+}): Promise<{
+  id: string;
+  status: string;
+  legacy_value: string;
+  caliper_value: string | null;
+}> {
+  return request("/api/v1/reconciliations", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchReconciliations(signal?: AbortSignal): Promise<ReconciliationRecord[]> {
+  return request<ReconciliationRecord[]>("/api/v1/reconciliations", { signal });
+}
+
+export function explainReconciliation(
+  id: string,
+  note: string,
+): Promise<{ id: string; status: string }> {
+  return request(`/api/v1/reconciliations/${encodeURIComponent(id)}/explain`, {
+    method: "POST",
+    body: JSON.stringify({ note }),
+  });
+}
+
+export function fetchSloHealth(signal?: AbortSignal): Promise<SloHealth> {
+  return request<SloHealth>("/api/v1/slo", { signal });
+}
+
+export function recordProductEvent(payload: {
+  event_type: "dashboard_view" | "insight" | "spinner_abandonment";
+  model_name?: string;
+  duration_ms?: number;
+}): Promise<{ status: string }> {
+  return request("/api/v1/events", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function exportCsv(intent: QueryIntent, signal?: AbortSignal): Promise<string> {
+  const token = getAccessToken();
+  if (!token) throw new ApiError("Sign in to continue.", 401);
+  const response = await fetch(`${API_BASE}/api/v1/exports/csv`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(intent),
+    signal,
+  });
+  if (response.status === 401 && getAccessToken() === token) {
+    setAccessToken(null);
+    window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
+  }
+  if (!response.ok) {
+    throw await apiErrorFromResponse(response);
+  }
+  if (response.status === 200) return response.text();
+  const accepted = (await response.json()) as QueryJob;
+  let job = accepted;
+  while (job.status === "queued" || job.status === "running") {
+    if (!signal) await new Promise((resolve) => setTimeout(resolve, 500));
+    else await waitForJobPoll(signal);
+    job = await request<QueryJob>(`/api/v1/query/jobs/${encodeURIComponent(job.job_id)}`, {
+      signal,
+    });
+  }
+  if (job.status !== "completed" || !job.result) {
+    throw new ApiError(job.error_message ?? `CSV export job ${job.status}.`, 500);
+  }
+  return queryResultToCsv(job.result);
+}
+
+function queryResultToCsv(result: QueryResult): string {
+  const cell = (value: unknown) => {
+    if (value === null || value === undefined) return "";
+    const text = String(value);
+    const safe =
+      typeof value === "string" && /^[\s]*[=+\-@\t\r]/.test(text) ? `'${text}` : text;
+    return `"${safe.replaceAll('"', '""')}"`;
+  };
+  const columns = result.data.schema;
+  const rows = [
+    columns.map((column) => cell(column.label ?? column.name)).join(","),
+    ...Array.from({ length: result.data.row_count }, (_, index) =>
+      columns
+        .map((column) => cell(result.data.columns[column.name]?.[index]))
+        .join(","),
+    ),
+  ];
+  return `${rows.join("\r\n")}\r\n`;
+}
+
+async function apiErrorFromResponse(response: Response): Promise<ApiError> {
+  const traceId = response.headers.get("X-Trace-ID") ?? undefined;
+  const body: unknown = await response.json().catch(() => null);
+  const detail =
+    typeof body === "object" && body !== null && "detail" in body
+      ? (body as { detail: unknown }).detail
+      : body;
+  const message =
+    typeof detail === "string"
+      ? detail
+      : typeof detail === "object" &&
+          detail !== null &&
+          "message" in detail &&
+          typeof detail.message === "string"
+        ? detail.message
+        : `Request failed (${response.status}).`;
+  const detailTrace =
+    typeof detail === "object" &&
+    detail !== null &&
+    "trace_id" in detail &&
+    typeof detail.trace_id === "string"
+      ? detail.trace_id
+      : traceId;
+  return new ApiError(message, response.status, detailTrace);
 }

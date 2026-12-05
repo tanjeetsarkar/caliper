@@ -2,7 +2,7 @@ import uuid
 
 import pytest
 from sqlalchemy import text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 
 
 @pytest.mark.asyncio
@@ -45,7 +45,7 @@ async def test_phase2_upgrade_preserves_existing_metadata(
                 "INSERT INTO query_audit_logs "
                 "(id, tenant_id, subject_id, model_name, request_id, status, details) "
                 "VALUES (:id, 'acme_corp', 'owner', 'orders', 'old-request', 'completed', "
-                "'{\"old\":\"record\"}')"
+                '\'{"old":"record"}\')'
             ),
             {"id": audit_id},
         )
@@ -104,5 +104,79 @@ async def test_phase2_upgrade_preserves_existing_metadata(
                         "VALUES (:id, 'acme_corp', 'owner', 'owner', '{}')"
                     ),
                     {"id": uuid.uuid4()},
+                )
+            await savepoint.rollback()
+
+
+@pytest.mark.asyncio
+async def test_phase4_upgrade_preserves_existing_rows_and_freezes_snapshots(
+    empty_metadata_engine, apply_migrations
+) -> None:
+    approval_id = uuid.uuid4()
+    snapshot_id = uuid.uuid4()
+    reconciliation_id = uuid.uuid4()
+    async with empty_metadata_engine.begin() as connection:
+        await connection.run_sync(apply_migrations, ("0001_phase0_metadata.py",))
+        await connection.execute(
+            text("INSERT INTO tenants (id, name) VALUES ('acme_corp', 'Acme')")
+        )
+        await connection.execute(
+            text(
+                "INSERT INTO approval_requests "
+                "(id, tenant_id, maker_user_id, status, payload) "
+                "VALUES (:id, 'acme_corp', 'maker', 'approved', '{\"legacy\":true}')"
+            ),
+            {"id": approval_id},
+        )
+        await connection.execute(
+            text(
+                "INSERT INTO frozen_snapshots "
+                "(id, tenant_id, model_name, as_of_date, semantic_version, payload, created_by) "
+                "VALUES (:id, 'acme_corp', 'orders', '2025-01-01', 'old-version', "
+                "'{\"rows\":1}', 'maker')"
+            ),
+            {"id": snapshot_id},
+        )
+        await connection.execute(
+            text(
+                "INSERT INTO reconciliation_runs "
+                "(id, tenant_id, model_name, status, result) "
+                "VALUES (:id, 'acme_corp', 'orders', 'matched', '{\"legacy\":true}')"
+            ),
+            {"id": reconciliation_id},
+        )
+        await connection.run_sync(apply_migrations, ("0002_phase2_query_metadata.py",))
+        await connection.run_sync(apply_migrations, ("0003_phase4_governance.py",))
+
+        approval = (
+            await connection.execute(
+                text("SELECT status, payload, artifact_type FROM approval_requests WHERE id=:id"),
+                {"id": approval_id},
+            )
+        ).one()
+        assert tuple(approval) == ("approved", {"legacy": True}, "metric_draft")
+        reconciliation = (
+            await connection.execute(
+                text("SELECT status, result, legacy_value FROM reconciliation_runs WHERE id=:id"),
+                {"id": reconciliation_id},
+            )
+        ).one()
+        assert tuple(reconciliation) == ("matched", {"legacy": True}, None)
+        snapshot = (
+            await connection.execute(
+                text(
+                    "SELECT payload, semantic_version, result_checksum "
+                    "FROM frozen_snapshots WHERE id=:id"
+                ),
+                {"id": snapshot_id},
+            )
+        ).one()
+        assert tuple(snapshot) == ({"rows": 1}, "old-version", None)
+
+        async with connection.begin_nested() as savepoint:
+            with pytest.raises(DBAPIError, match="frozen snapshots are immutable"):
+                await connection.execute(
+                    text("DELETE FROM frozen_snapshots WHERE id=:id"),
+                    {"id": snapshot_id},
                 )
             await savepoint.rollback()

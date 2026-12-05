@@ -5,6 +5,7 @@ import socket
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import jwt
 import pytest
@@ -18,6 +19,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.adapters.duckdb_adapter import DuckDBAdapter
+from app.api.v1.phase4 import router as phase4_router
 from app.api.v1.query import router as query_router
 from app.gateway.auth import JWTAuthProvider
 from app.router.executor import QueryExecutor
@@ -28,7 +30,11 @@ TEST_SECRET = "local-integration-signing-secret-that-is-long-enough"
 
 def _upgrade_schema(
     connection,
-    migrations=("0001_phase0_metadata.py", "0002_phase2_query_metadata.py"),
+    migrations=(
+        "0001_phase0_metadata.py",
+        "0002_phase2_query_metadata.py",
+        "0003_phase4_governance.py",
+    ),
 ) -> None:
     versions = Path(__file__).resolve().parents[2] / "alembic" / "versions"
     with Operations.context(MigrationContext.configure(connection)):
@@ -111,12 +117,21 @@ async def query_app(metadata_engine, semantic_loader, seeded_database):
     app = FastAPI()
     app.state.metadata_engine = metadata_engine
     app.state.auth = JWTAuthProvider(TEST_SECRET)
+    app.state.semantic = semantic_loader
+    app.state.settings = SimpleNamespace(
+        github_repository=None,
+        github_token=None,
+        github_webhook_secret=None,
+        github_base_branch="main",
+        github_drafts_path="semantic_models/drafts",
+    )
     adapter = DuckDBAdapter(seeded_database)
     app.state.query_executor = QueryExecutor(
         semantic_loader, adapter, metadata_engine, seeded_database
     )
     app.state.job_queue = PostgresJobQueue(metadata_engine, semantic_loader.semantic_version)
     app.include_router(query_router)
+    app.include_router(phase4_router)
     try:
         yield app
     finally:

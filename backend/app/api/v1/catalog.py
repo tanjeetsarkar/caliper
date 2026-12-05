@@ -31,6 +31,7 @@ async def get_catalog(
             {
                 "name": metric["name"],
                 "label": metric.get("label", metric["name"]),
+                "type": metric.get("type", ""),
                 "direction": metric.get("direction"),
                 "terminology": metric.get("terminology", {}),
             }

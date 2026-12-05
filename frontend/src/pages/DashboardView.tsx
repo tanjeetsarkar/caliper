@@ -8,6 +8,7 @@ import {
   fetchDashboards,
   getAccessToken,
   issueLocalToken,
+  recordProductEvent,
   SESSION_EXPIRED_EVENT,
   setAccessToken,
   updateDashboard,
@@ -15,6 +16,7 @@ import {
 } from "../api/client";
 import { PointAnnotation } from "../components/annotations/PointAnnotation";
 import { GlossaryLookup } from "../components/adoption/GlossaryLookup";
+import { Phase4Panel } from "../components/adoption/Phase4Panel";
 import { ProgressiveDashboard } from "../components/layout/ProgressiveDashboard";
 import { ChartTile } from "../components/tiles/ChartTile";
 import { KpiCard } from "../components/tiles/KpiCard";
@@ -114,10 +116,15 @@ export function DashboardView() {
   const [loginError, setLoginError] = useState<string | null>(null);
   const [restoreError, setRestoreError] = useState<string | null>(null);
   const [explorerOpen, setExplorerOpen] = useState(false);
+  const [governanceOpen, setGovernanceOpen] = useState(false);
+  const [telemetryError, setTelemetryError] = useState<string | null>(null);
   const [glossaryRequest, setGlossaryRequest] = useState<{ term: string } | null>(null);
   const [target, setTarget] = useState<Record<string, unknown>>({ metric: "revenue" });
   const initializedDashboard = useRef(false);
   const restoredDashboard = useRef<string | null>(null);
+  const trackedDashboard = useRef<string | null>(null);
+  const firstInsightDashboard = useRef<string | null>(null);
+  const dashboardViewedAt = useRef<number | null>(null);
   const sharedLink = useRef(new URLSearchParams(window.location.search).has("intent"));
   const localPersonaEnabled = import.meta.env.VITE_LOCAL_DEMO === "true";
 
@@ -145,6 +152,7 @@ export function DashboardView() {
     setExplorerOpen(false);
     setGlossaryRequest({ term });
   }, []);
+  const closeGovernance = useCallback(() => setGovernanceOpen(false), []);
 
   const capabilities = useQuery({
     queryKey: ["capabilities"],
@@ -190,6 +198,16 @@ export function DashboardView() {
   const activeDashboard = dashboards.data?.find((dashboard) => dashboard.can_edit)
     ?? dashboards.data?.[0];
   const dashboardId = activeDashboard?.id;
+  useEffect(() => {
+    if (!authenticated || !dashboardId || trackedDashboard.current === dashboardId) return;
+    trackedDashboard.current = dashboardId;
+    firstInsightDashboard.current = null;
+    dashboardViewedAt.current = Date.now();
+    recordProductEvent({ event_type: "dashboard_view", model_name: regional.intent.model })
+      .catch((error: unknown) => setTelemetryError(
+        error instanceof Error ? error.message : "Could not record dashboard telemetry.",
+      ));
+  }, [authenticated, dashboardId, regional.intent.model]);
   useEffect(() => {
     if (!activeDashboard || restoredDashboard.current === activeDashboard.id) return;
     restoredDashboard.current = activeDashboard.id;
@@ -247,18 +265,35 @@ export function DashboardView() {
     [regional.setIntent],
   );
   const chooseRegion = useCallback((value: string) => {
+    if (dashboardId && firstInsightDashboard.current !== dashboardId) {
+      firstInsightDashboard.current = dashboardId;
+      recordProductEvent({
+        event_type: "insight",
+        model_name: regional.intent.model,
+        duration_ms: dashboardViewedAt.current === null
+          ? undefined
+          : Date.now() - dashboardViewedAt.current,
+      }).catch((error: unknown) => setTelemetryError(
+        error instanceof Error ? error.message : "Could not record dashboard telemetry.",
+      ));
+    }
     regional.setIntent((current) => ({
       ...current,
       filters: value ? [{ dimension: "region", operator: "eq", values: [value] }] : [],
     }));
     setTarget({ metric: "revenue", region: value || "all" });
-  }, [regional.setIntent]);
+  }, [dashboardId, regional.intent.model, regional.setIntent]);
   const logout = useCallback((sessionEnded = false) => {
     setAccessToken(null);
     queryClient.clear();
     initializedDashboard.current = false;
     restoredDashboard.current = null;
+    trackedDashboard.current = null;
+    firstInsightDashboard.current = null;
+    dashboardViewedAt.current = null;
     setRestoreError(null);
+    setTelemetryError(null);
+    setGovernanceOpen(false);
     setTarget({ metric: "revenue" });
     setGlossaryRequest(null);
     setExplorerOpen(false);
@@ -315,6 +350,7 @@ export function DashboardView() {
     : { region: filters[0]?.values[0] ?? "all" };
   return (
     <>
+      {telemetryError && <p className="dashboard-notice error-text" role="alert">Could not record usage telemetry: {telemetryError}</p>}
       {regional.intentError && <p className="dashboard-notice error-text" role="alert">{regional.intentError}</p>}
       {capabilities.error && <p className="dashboard-notice error-text" role="alert">Could not load access permissions: {capabilities.error.message}</p>}
       {dashboards.error && <p className="dashboard-notice error-text" role="alert">Could not load saved dashboards: {dashboards.error.message}</p>}
@@ -329,6 +365,9 @@ export function DashboardView() {
             <GlossaryLookup request={glossaryRequest} />
             <button type="button" className="quiet-button" onClick={() => setExplorerOpen(true)}>
               Open Explorer
+            </button>
+            <button type="button" className="quiet-button" onClick={() => setGovernanceOpen(true)}>
+              Governance
             </button>
             {canCreateDashboard && (
               <button
@@ -463,6 +502,9 @@ export function DashboardView() {
       </section>
       {explorerOpen && (
         <ExplorerDrawer intent={regional.intent} onClose={() => setExplorerOpen(false)} onGlossarySelect={openGlossary} />
+      )}
+      {governanceOpen && (
+        <Phase4Panel intent={regional.intent} onClose={closeGovernance} />
       )}
     </>
   );

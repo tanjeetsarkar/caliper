@@ -27,8 +27,8 @@ it("submits a governed server-side slice and closes with Escape", async () => {
       certification_tier: "operational",
       dimensions: [{ name: "region", type: "string" }, { name: "org_unit_id", type: "string" }],
       metrics: [
-        { name: "revenue", label: "Revenue", direction: "higher_is_better", terminology: {} },
-        { name: "order_count", label: "Orders", direction: "higher_is_better", terminology: {} },
+        { name: "revenue", label: "Revenue", type: "sum", direction: "higher_is_better", terminology: {} },
+        { name: "order_count", label: "Orders", type: "sum", direction: "higher_is_better", terminology: {} },
       ],
     }],
   });

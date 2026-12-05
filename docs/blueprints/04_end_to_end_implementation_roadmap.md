@@ -183,7 +183,7 @@ The following measurements are local acceptance evidence, not production SLO cla
 1. **Visual Metric Draft Studio (`api/v1/drafts.py`, `MetricDraftModal.tsx`):** Let analysts draft and preview metrics visually and export clean YAML / automated Git PRs.
 2. **Opt-In Maker-Checker & Snapshot Freeze (`gateway/approvals.py`, `ApprovalQueueView.tsx`):** Activate four-eyes sign-off UI and period-end snapshot locking for `tier: regulated` models; verify `tests/security/test_maker_checker.py`.
 3. **Shadow Dual-Run Reconciliation Panel (`api/v1/reconcile.py`, `ReconciliationPanel.tsx`):** Build side-by-side Legacy vs. Caliper comparison logging and root-cause tagging to smooth enterprise cutovers.
-4. **Governed Live Spreadsheet Connector & CSV Audit (`api/v1/sheets.py`, `exports.py`):** Expose RLS-enforced live feeds for Excel/Google Sheets and log CSV exports to monitor the Trust Gap ratio.
+4. **Governed CSV Export (`api/v1/phase4.py`):** Export bounded RLS-enforced results, using the existing background worker for larger requests; live Excel/Google Sheets connectors are deferred.
 5. **Built-In 3-Pillar SLO & Adoption Health Dashboard (`slo_telemetry.yaml`, `SloHealthView.tsx`):** Dogfood Caliper on its own `query_audit_logs` and `reconciliation_runs`.
 6. **Governed MCP AI Server (`api/mcp/server.py`):** Expose `list_semantic_catalog`, `lookup_glossary_term`, and `run_metric_query` with full RLS enforcement.
 
@@ -194,8 +194,8 @@ The following measurements are local acceptance evidence, not production SLO cla
 | Visual metric drafts | Create valid and invalid formulas, preview a private sandbox metric, export YAML, and propose through the configured Git provider. Test provider failure and retry. | Preview matches canonical execution; exported YAML reloads; ownership/glossary/security are present; failed proposals show errors and retries do not create duplicates. |
 | Maker-checker and frozen snapshots | Attempt self-approval, unauthorized/cross-tenant approval, concurrent decisions, and operational vs. regulated promotion. Freeze a period, then ingest a late adjustment. | Four-eyes protection exists in API and DB; promotion follows tier policy; frozen results remain reproducible and auditable. |
 | Reconciliation | Compare a matched pair, a genuine mismatch, and an explained legacy defect; exercise timezone/null/late-arrival differences and explanation sign-off. | Stored comparisons expose causes; unmatched differences remain open; only authorized explanations count toward cutover readiness. |
-| Live sheets and CSV export | Refresh a real spreadsheet/feed and export data under restricted and unmask contexts; test expired tokens, failures, and background export load. | Values match dashboard/API results for the same context; no bypass of RLS/masking; exports/pulls are audited without starving interactive work. |
-| SLO/adoption health | Generate known query, view, cancellation, reconciliation, export, and draft events; recompute each displayed metric independently, including empty windows. | All three pillars match source events; denominators/time windows and missing-data states are explicit; alerts trigger at documented thresholds. |
+| CSV export (live sheets deferred) | Export data under restricted and unmask contexts; test formula injection, expired tokens, failures, and background export load. | Values match the canonical query result; no bypass of RLS/masking; exports are audited without starving interactive work. |
+| SLO/adoption health | Generate known query, view, cancellation, reconciliation, export, and draft events; recompute each displayed metric independently, including empty windows. | Available pillars match source events; denominators/time windows and missing-data states are explicit; alerts trigger at documented thresholds. Unimplemented sources remain unknown. |
 | Governed MCP | Call all three tools from a real MCP client; compare results with API/dashboard requests under the same intent and identity; test invalid/expired identity and cross-tenant attempts. | Catalog/glossary/query contracts agree across surfaces; the canonical security path is enforced; failures and provenance are surfaced accurately. |
 
 ### Phase 4 Exit Gate (Stage 1 Launch Readiness)
@@ -203,6 +203,8 @@ The following measurements are local acceptance evidence, not production SLO cla
 * External MCP client queries certified metrics and glossary terms accurately while being demonstrably blocked across tenants and masked on PII.
 * `SloHealthView` tracks all 3 SLO pillars live.
 * Stage 1 SLO targets verified locally: p95 live query $\le 3.0\text{ s}$, cache/rollup hit ratio $\ge 75\%$, security canary pass rate $= 100\%$.
+
+**Implementation status: Partial; Phase 4 is not launch-ready.** The current code provides drafts, opt-in approvals, frozen exact query results, reconciliation, bounded CSV, partial SLO telemetry, and an authenticated MCP server. Live spreadsheet connectors are deferred, several SLO inputs remain unknown, and external MCP-client/provider/database verification is still required. App-managed approval does not prevent bypass through direct Git or deployment access; enforce branch protection and deployment policy outside the application.
 
 ## Phase 5: Trigger-Driven Scale-Up Playbook (Post-MVP Infrastructure)
 

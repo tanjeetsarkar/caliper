@@ -57,8 +57,21 @@ class QueryExecutor:
         self._refresh_tasks: set[asyncio.Task[None]] = set()
         self._refresh_keys: set[str] = set()
 
+    @property
+    def warehouse(self) -> WarehouseAdapter:
+        return self._warehouse
+
+    @property
+    def duckdb_path(self) -> str:
+        return self._duckdb_path
+
     async def execute(
-        self, intent: QueryIntent, context: SecurityContext, trace_id: str | None = None
+        self,
+        intent: QueryIntent,
+        context: SecurityContext,
+        trace_id: str | None = None,
+        *,
+        preserve_decimal: bool = False,
     ) -> QueryResult:
         started = time.perf_counter()
         trace = trace_id or str(uuid.uuid4())
@@ -85,6 +98,8 @@ class QueryExecutor:
             parameters=compiled.parameters,
             freshness_generation="",
         )
+        if preserve_decimal:
+            key = f"{key}:preserve-decimal"
 
         async def run_query() -> QueryResult:
             warehouse_started = time.perf_counter()
@@ -95,7 +110,12 @@ class QueryExecutor:
             )
             if current_generation != generation or (served_via_rollup and not current_rollup):
                 raise FreshnessUnavailableError("data changed during query execution; retry")
-            query_data = self._shape_data(model, intent, rows)
+            query_data = self._shape_data(
+                model,
+                intent,
+                rows,
+                preserve_decimal=preserve_decimal,
+            )
             warnings = grain_warnings(model, intent)
             for metric_name in intent.metrics:
                 metric = self._metric(model, metric_name)
@@ -284,7 +304,12 @@ class QueryExecutor:
         raise ModelValidationError(f"unknown metric: {name}")
 
     def _shape_data(
-        self, model: dict[str, Any], intent: QueryIntent, rows: list[dict[str, Any]]
+        self,
+        model: dict[str, Any],
+        intent: QueryIntent,
+        rows: list[dict[str, Any]],
+        *,
+        preserve_decimal: bool = False,
     ) -> QueryData:
         metric_names = list(intent.metrics)
         column_names = [dimension.name for dimension in intent.dimensions]
@@ -341,7 +366,10 @@ class QueryExecutor:
                     ratio_parts=ratio_parts,
                 )
             )
-        columns = {name: [_json_value(row.get(name)) for row in rows] for name in column_names}
+        columns = {
+            name: [_json_value(row.get(name), preserve_decimal=preserve_decimal) for row in rows]
+            for name in column_names
+        }
         return QueryData.model_validate(
             {
                 "schema": schema,
@@ -398,6 +426,9 @@ class QueryExecutor:
         details = {
             "compiled_sql_hash": result.provenance.compiled_sql_hash,
             "masked_columns_active": result.provenance.masked_columns_active,
+            "freshness_status": result.provenance.freshness_status,
+            "freshness_generation": result.provenance.freshness_generation,
+            "freshness_at": result.provenance.data_freshness_at.isoformat(),
         }
         async with self._metadata_engine.begin() as connection:
             await connection.execute(
@@ -482,9 +513,9 @@ class QueryExecutor:
             )
 
 
-def _json_value(value: Any) -> Any:
+def _json_value(value: Any, *, preserve_decimal: bool = False) -> Any:
     if isinstance(value, Decimal):
-        return float(value)
+        return str(value) if preserve_decimal else float(value)
     if isinstance(value, datetime):
         return value.isoformat()
     if hasattr(value, "isoformat"):

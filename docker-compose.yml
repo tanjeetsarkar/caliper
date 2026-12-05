@@ -28,6 +28,11 @@ services:
       DUCKDB_PATH: /data/local_warehouse.duckdb
       SEMANTIC_DIR: /semantic_models
       JWT_SECRET: ${JWT_SECRET:-replace-this-local-development-secret}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:-}
+      GITHUB_REPOSITORY: ${GITHUB_REPOSITORY:-}
+      GITHUB_BASE_BRANCH: ${GITHUB_BASE_BRANCH:-main}
+      GITHUB_DRAFTS_PATH: ${GITHUB_DRAFTS_PATH:-semantic_models/drafts}
       CHAOS_LATENCY_MS: ${CHAOS_LATENCY_MS:-0}
       DISABLE_EXTERNAL_TELEMETRY: "true"
     volumes:

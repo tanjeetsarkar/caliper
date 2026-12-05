@@ -15,9 +15,11 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from app.adapters.chaos_wrapper import ChaosWarehouseAdapter
 from app.adapters.duckdb_adapter import DuckDBAdapter
+from app.api.mcp_server import create_mcp_app
 from app.api.v1.auth import router as auth_router
 from app.api.v1.catalog import router as catalog_router
 from app.api.v1.dashboards import router as dashboards_router
+from app.api.v1.phase4 import router as phase4_router
 from app.api.v1.query import router as query_router
 from app.config import get_settings
 from app.core.contracts import GlossaryTerm, QueryIntent, QueryResult, SecurityContext
@@ -66,7 +68,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     worker = asyncio.create_task(run_worker(app.state.job_queue, app.state.query_executor))
     worker.add_done_callback(_report_worker_exit)
     try:
-        yield
+        async with mcp_app.router.lifespan_context(mcp_app):
+            yield
     finally:
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
@@ -119,6 +122,9 @@ app.include_router(auth_router)
 app.include_router(catalog_router)
 app.include_router(query_router)
 app.include_router(dashboards_router)
+app.include_router(phase4_router)
+mcp_app = create_mcp_app(app)
+app.mount("/mcp", mcp_app)
 
 
 @app.get("/healthz")

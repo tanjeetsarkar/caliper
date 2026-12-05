@@ -6,6 +6,7 @@ import uuid
 import asyncpg
 import duckdb
 from fastapi import APIRouter, HTTPException, Request, Response
+from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from app.api.dependencies import require_scope, security_context_dependency
@@ -147,6 +148,37 @@ async def _record_failure(
             status_code=503,
             detail={"message": "Query audit persistence failed", "trace_id": trace_id},
         ) from exc
+    if status == "cancelled":
+        try:
+            async with request.app.state.metadata_engine.begin() as connection:
+                await connection.execute(
+                    text(
+                        """
+                        INSERT INTO product_events
+                            (id, tenant_id, subject_id, event_type, model_name, source_surface)
+                        VALUES
+                            (:aborted_id, :tenant, :subject, 'client_aborted', :model, :surface),
+                            (:cancelled_id, :tenant, :subject, 'warehouse_cancelled',
+                             :model, :surface)
+                        """
+                    ),
+                    {
+                        "aborted_id": uuid.uuid4(),
+                        "cancelled_id": uuid.uuid4(),
+                        "tenant": context.tenant_id,
+                        "subject": context.subject,
+                        "model": intent.model,
+                        "surface": intent.source_surface,
+                    },
+                )
+        except SQLAlchemyError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "message": "Cancellation telemetry persistence failed",
+                    "trace_id": trace_id,
+                },
+            ) from exc
 
 
 @router.get("/jobs/{job_id}", response_model=QueryJob)

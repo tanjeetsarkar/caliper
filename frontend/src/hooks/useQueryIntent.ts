@@ -1,7 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { executeQuery, type QueryIntent, type QueryResult } from "../api/client";
+import {
+  executeQuery,
+  recordProductEvent,
+  type QueryIntent,
+  type QueryResult,
+} from "../api/client";
 
 interface IntentState {
   intent: QueryIntent;
@@ -177,8 +182,24 @@ export function useQueryIntent(initial: QueryIntent, enabled = true, syncUrl = t
 
   const query = useQuery({
     queryKey: ["query-intent", sessionEpoch, state.intent],
-    queryFn: ({ signal }) =>
-      executeQuery({ ...state.intent, client_request_id: crypto.randomUUID() }, signal),
+    queryFn: async ({ signal }) => {
+      try {
+        return await executeQuery(
+          { ...state.intent, client_request_id: crypto.randomUUID() },
+          signal,
+        );
+      } catch (error) {
+        if (signal.aborted) {
+          recordProductEvent({
+            event_type: "spinner_abandonment",
+            model_name: state.intent.model,
+          }).catch((telemetryError: unknown) => {
+            console.error("Could not record spinner abandonment", telemetryError);
+          });
+        }
+        throw error;
+      }
+    },
     enabled,
     staleTime: 30_000,
     placeholderData: (previousData, previousQuery) =>

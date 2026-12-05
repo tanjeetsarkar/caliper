@@ -1,7 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { initialIntent, queryResult } from "../test/fixtures";
-import { executeQuery, getAccessToken, SESSION_EXPIRED_EVENT, setAccessToken } from "./client";
+import {
+  executeQuery,
+  exportCsv,
+  getAccessToken,
+  SESSION_EXPIRED_EVENT,
+  setAccessToken,
+} from "./client";
 
 afterEach(() => {
   setAccessToken(null);
@@ -64,6 +70,29 @@ describe("background queries", () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(fetchMock.mock.calls[1][0]).toContain("/api/v1/query/jobs/job-1");
     expect(fetchMock.mock.calls[1][1].signal).toBe(controller.signal);
+  });
+
+  describe("CSV export", () => {
+    it("quotes and neutralizes formula-like headers and values from background results", async () => {
+      setAccessToken("token");
+      const result = queryResult(10);
+      result.data.schema[0].label = "=HYPERLINK(\"https://example.invalid\")";
+      result.data.columns.revenue = ["\t=1+1", -2];
+      result.data.row_count = 2;
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({
+        job_id: "export-1",
+        request_id: "request-1",
+        status: "completed",
+        result,
+      }), { status: 202 })));
+
+      await expect(exportCsv({
+        ...initialIntent,
+        execution_options: { allow_stale_cache: false, priority: "background", timeout_ms: 30000 },
+      })).resolves.toBe(
+        '"\'=HYPERLINK(""https://example.invalid"")"\r\n"\'\t=1+1"\r\n"-2"\r\n',
+      );
+    });
   });
 
   it("stops polling when a background query is abandoned", async () => {
