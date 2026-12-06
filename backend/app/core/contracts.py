@@ -5,12 +5,17 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+AppRole = Literal["viewer", "analyst", "steward", "admin"]
+APP_ROLES: tuple[AppRole, ...] = ("viewer", "analyst", "steward", "admin")
+
 
 class SecurityContext(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     subject: str = Field(min_length=1, max_length=128)
     tenant_id: str = Field(min_length=1, max_length=128)
+    app_role: AppRole = "viewer"
+    display_name: str | None = None
     roles: frozenset[str] = frozenset()
     allowed_org_units: frozenset[str] = frozenset()
     scopes: frozenset[str] = frozenset()
@@ -200,9 +205,9 @@ class Provenance(BaseModel):
     semantic_version: str
     model_owner: str
     as_of_date_applied: date | None = None
-    data_freshness_at: datetime
+    data_freshness_at: datetime | None = None
     freshness_generation: str
-    freshness_status: Literal["fresh", "stale"]
+    freshness_status: Literal["fresh", "stale", "unknown"]
     cache_status: Literal["hit_fresh", "hit_stale", "miss", "coalesced"]
     served_via_rollup: bool = False
     execution_ms: float = Field(ge=0)

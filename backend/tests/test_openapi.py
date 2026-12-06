@@ -14,4 +14,5 @@ def test_openapi_publishes_core_pydantic_contracts() -> None:
     export_accepted = schema["paths"]["/api/v1/exports/csv"]["post"]["responses"]["202"]
     assert export_accepted["content"]["application/json"]["schema"]["$ref"].endswith("/QueryJob")
     assert "/api/v1/drafts/{draft_id}/preview" in schema["paths"]
-    assert "/api/v1/snapshots/{snapshot_id}" in schema["paths"]
+    for path in ("/api/v1/versions/{sha}/make-live", "/api/v1/dashboards/import", "/api/v1/charts"):
+        assert path in schema["paths"]

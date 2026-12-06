@@ -55,7 +55,7 @@ root_package = "app"
 [[tool.importlinter.contracts]]
 name = "Downward API layers"
 type = "layers"
-layers = ["app.api", "app.router", "app.semantic", "app.core"]
+layers = ["app.api", "app.router", "app.semantic", "app.gitrepo", "app.core"]
 
 [[tool.importlinter.contracts]]
 name = "Core contracts are independent"

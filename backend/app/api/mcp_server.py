@@ -83,9 +83,7 @@ def create_mcp_app(parent_app: Any) -> Any:
         """List semantic models visible to the authenticated user."""
         context = _request_context(ctx)
         require_scope(context, "catalog:read")
-        semantic: SemanticLoader = await parent_app.state.query_executor.semantic_for_tenant(
-            context.tenant_id
-        )
+        semantic: SemanticLoader = await parent_app.state.query_executor.semantic()
         if len(search) > 128:
             raise ValueError("search must not exceed 128 characters")
         return catalog_payload(semantic, context, search)
@@ -98,9 +96,7 @@ def create_mcp_app(parent_app: Any) -> Any:
         needle = term.strip().casefold()
         if not needle:
             raise ValueError("term must not be empty")
-        semantic: SemanticLoader = await parent_app.state.query_executor.semantic_for_tenant(
-            context.tenant_id
-        )
+        semantic: SemanticLoader = await parent_app.state.query_executor.semantic()
         match = next(
             (
                 item

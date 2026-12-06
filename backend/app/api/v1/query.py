@@ -6,7 +6,6 @@ import uuid
 import asyncpg
 import duckdb
 from fastapi import APIRouter, HTTPException, Request, Response
-from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from app.api.dependencies import require_scope, security_context_dependency
@@ -25,6 +24,12 @@ router = APIRouter(prefix="/api/v1/query", tags=["query"])
 _TRACE_ID = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 
 
+@router.post(
+    "",
+    response_model=QueryResult | QueryJob,
+    responses={202: {"model": QueryJob, "description": "Background query accepted"}},
+    include_in_schema=False,
+)
 @router.post(
     "/execute",
     response_model=QueryResult | QueryJob,
@@ -49,14 +54,14 @@ async def execute_query(
     if intent.execution_options.priority == "background":
         queue: PostgresJobQueue = request.app.state.job_queue
         try:
-            semantic = await executor.semantic_for_tenant(context.tenant_id)
+            semantic = await executor.semantic()
             job_id = await queue.enqueue(
                 intent, context, trace_id, semantic_version=semantic.semantic_version
             )
         except SemanticBundleUnavailable as exc:
             raise HTTPException(
                 status_code=503,
-                detail={"message": "Tenant semantic bundle unavailable", "trace_id": trace_id},
+                detail={"message": "The semantic layer is unavailable", "trace_id": trace_id},
             ) from exc
         except IntegrityError as exc:
             raise HTTPException(
@@ -102,7 +107,6 @@ async def execute_query(
                 "cancelled",
                 "Client disconnected",
                 started,
-                warehouse_interrupted=cancellation.warehouse_interrupted,
             )
             raise HTTPException(status_code=499, detail="Client disconnected")
     finally:
@@ -159,8 +163,6 @@ async def _record_failure(
     status: str,
     message: str,
     started: float,
-    *,
-    warehouse_interrupted: bool = False,
 ) -> None:
     executor: QueryExecutor = request.app.state.query_executor
     try:
@@ -172,60 +174,6 @@ async def _record_failure(
             status_code=503,
             detail={"message": "Query audit persistence failed", "trace_id": trace_id},
         ) from exc
-    if status == "cancelled":
-        try:
-            async with request.app.state.metadata_engine.begin() as connection:
-                await connection.execute(
-                    text(
-                        """
-                        INSERT INTO product_events
-                            (id, tenant_id, subject_id, event_type, model_name, source_surface,
-                             attributes)
-                        VALUES
-                            (:aborted_id, :tenant, :subject, 'client_aborted', :model, :surface,
-                             jsonb_build_object('measurement', 'warehouse_interrupt_v2',
-                                                'trace_id', CAST(:trace_id AS TEXT)))
-                        """
-                    ),
-                    {
-                        "aborted_id": uuid.uuid4(),
-                        "tenant": context.tenant_id,
-                        "subject": context.subject,
-                        "model": intent.model,
-                        "surface": intent.source_surface,
-                        "trace_id": trace_id,
-                    },
-                )
-                if warehouse_interrupted:
-                    await connection.execute(
-                        text(
-                            """
-                            INSERT INTO product_events
-                                (id, tenant_id, subject_id, event_type, model_name, source_surface,
-                                 attributes)
-                            VALUES
-                                (:id, :tenant, :subject, 'warehouse_cancelled', :model, :surface,
-                                 jsonb_build_object('measurement', 'warehouse_interrupt_v2',
-                                                    'trace_id', CAST(:trace_id AS TEXT)))
-                            """
-                        ),
-                        {
-                            "id": uuid.uuid4(),
-                            "tenant": context.tenant_id,
-                            "subject": context.subject,
-                            "model": intent.model,
-                            "surface": intent.source_surface,
-                            "trace_id": trace_id,
-                        },
-                    )
-        except SQLAlchemyError as exc:
-            raise HTTPException(
-                status_code=503,
-                detail={
-                    "message": "Cancellation telemetry persistence failed",
-                    "trace_id": trace_id,
-                },
-            ) from exc
 
 
 @router.get("/jobs/{job_id}", response_model=QueryJob)

@@ -16,7 +16,7 @@ async def get_catalog(
     context: SecurityContext = security_context_dependency,
 ) -> dict[str, object]:
     require_scope(context, "catalog:read")
-    semantic = await request.app.state.query_executor.semantic_for_tenant(context.tenant_id)
+    semantic = await request.app.state.query_executor.semantic()
     return catalog_payload(semantic, context, search)
 
 

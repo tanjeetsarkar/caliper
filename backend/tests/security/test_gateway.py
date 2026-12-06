@@ -6,7 +6,7 @@ from pydantic import ValidationError
 
 from app.core.contracts import QueryIntent, SecurityContext
 from app.core.errors import PolicyViolation
-from app.gateway.auth import JWTAuthProvider
+from app.gateway.auth import ClaimMapping, JWTAuthProvider
 from app.semantic.compiler import SemanticCompiler
 
 SECRET = "local-canary-signing-secret-that-is-long-enough"
@@ -33,16 +33,50 @@ def test_jwt_context_is_frozen_and_requires_security_claims() -> None:
     assert context.allowed_org_units == frozenset({"BRANCH_401"})
     assert context.expires_at is not None
     assert context.expires_at > datetime.now(UTC)
-    with pytest.raises(PolicyViolation, match="tenant_id"):
+    with pytest.raises(PolicyViolation, match="tenant claim"):
         provider.authenticate(_token(tenant_id=""))
-    with pytest.raises(PolicyViolation, match="rls_attributes"):
-        provider.authenticate(_token(rls_attributes=None))
     with pytest.raises(PolicyViolation, match="invalid or expired"):
         provider.authenticate("invalid")
     with pytest.raises(PolicyViolation, match="invalid.*claims"):
         provider.authenticate(_token(sub="x" * 129))
     with pytest.raises(ValidationError):
         context.tenant_id = "globex_inc"
+
+
+def test_app_roles_become_scopes_and_other_roles_stay_data_roles() -> None:
+    provider = JWTAuthProvider(SECRET)
+    viewer = provider.authenticate(_token(scopes=[]))
+    assert viewer.app_role == "viewer"
+    assert "dashboards:write" not in viewer.scopes
+    assert viewer.roles == frozenset({"regional_manager"})
+
+    steward = provider.authenticate(_token(roles=["analyst", "steward", "regional_manager"]))
+    assert steward.app_role == "steward"
+    assert {"versions:activate", "drafts:write"} <= steward.scopes
+    assert "admin:read" not in steward.scopes
+    assert steward.roles == frozenset({"regional_manager"})
+
+
+def test_claim_mapping_supports_prefixed_roles_nested_claims_and_defaults() -> None:
+    mapping = ClaimMapping(
+        tenant_claim="org.id",
+        default_tenant="fallback",
+        roles_claim="groups",
+        role_prefix="caliper-",
+        default_role="analyst",
+    )
+    provider = JWTAuthProvider(SECRET, mapping=mapping)
+    admin = provider.authenticate(_token(org={"id": "acme_corp"}, groups=["caliper-admin"]))
+    assert (admin.tenant_id, admin.app_role) == ("acme_corp", "admin")
+    default = provider.authenticate(_token(tenant_id=None, groups=["sales"]))
+    assert (default.tenant_id, default.app_role) == ("fallback", "analyst")
+    assert default.roles == frozenset({"sales"})
+
+
+def test_local_tokens_are_rejected_when_disabled() -> None:
+    provider = JWTAuthProvider(SECRET, allow_local_tokens=False)
+    with pytest.raises(PolicyViolation, match="invalid or expired"):
+        provider.authenticate(_token())
 
 
 def test_tenant_isolation_and_filter_values_are_bound(semantic_loader, warehouse) -> None:

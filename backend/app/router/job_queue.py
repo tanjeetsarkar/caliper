@@ -122,10 +122,8 @@ class PostgresJobQueue:
         job_id: uuid.UUID,
         attempt: int,
         result: dict[str, Any],
-        *,
-        export: tuple[SecurityContext, QueryIntent] | None = None,
     ) -> None:
-        await self._set_terminal(job_id, attempt, "completed", result=result, export=export)
+        await self._set_terminal(job_id, attempt, "completed", result=result)
 
     async def fail(self, job_id: uuid.UUID, attempt: int, message: str) -> None:
         await self._set_terminal(job_id, attempt, "failed", error_message=message[:2000])
@@ -184,10 +182,9 @@ class PostgresJobQueue:
         status: str,
         result: dict[str, Any] | None = None,
         error_message: str | None = None,
-        export: tuple[SecurityContext, QueryIntent] | None = None,
     ) -> None:
         async with self._engine.begin() as connection:
-            updated = await connection.execute(
+            await connection.execute(
                 text(
                     """
                     UPDATE async_jobs
@@ -204,31 +201,6 @@ class PostgresJobQueue:
                     "error_message": error_message,
                 },
             )
-            if updated.rowcount and export is not None:
-                context, intent = export
-                await connection.execute(
-                    text(
-                        """
-                        INSERT INTO product_events
-                            (id, tenant_id, subject_id, event_type, model_name, source_surface,
-                             attributes)
-                        VALUES (:id, :tenant, :subject, 'csv_export', :model, 'csv_export',
-                                CAST(:attributes AS JSONB))
-                        """
-                    ),
-                    {
-                        "id": uuid.uuid4(),
-                        "tenant": context.tenant_id,
-                        "subject": context.subject,
-                        "model": intent.model,
-                        "attributes": json.dumps(
-                            {
-                                "rows": (result or {}).get("data", {}).get("row_count", 0),
-                                "request_id": intent.client_request_id,
-                            }
-                        ),
-                    },
-                )
 
     async def get_job(self, job_id: uuid.UUID, context: SecurityContext) -> dict[str, Any] | None:
         async with self._engine.connect() as connection:
@@ -344,11 +316,4 @@ async def run_worker(queue: PostgresJobQueue, executor: QueryExecutor) -> None:
                 job_id,
                 attempt,
                 result.model_dump(mode="json", by_alias=True),
-                export=(
-                    (context, intent)
-                    if context is not None
-                    and intent is not None
-                    and intent.source_surface == "csv_export"
-                    else None
-                ),
             )

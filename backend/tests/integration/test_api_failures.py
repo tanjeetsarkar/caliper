@@ -58,10 +58,13 @@ async def test_query_errors_return_traces_and_persist_failure_audits(
 ) -> None:
     class Warehouse:
         async def execute_cancellable(self, sql, parameters):
+            if "source_table" in parameters:  # freshness watermark lookup
+                return await demo.execute_cancellable(sql, parameters)
             if "timeout" in parameters.values():
                 await asyncio.sleep(0.2)
             raise duckdb.Error("test warehouse failure")
 
+    demo = query_app.state.demo_warehouse
     executor = query_app.state.query_executor
     executor._warehouse = Warehouse()
     headers = authorization(subject="failure-cases")

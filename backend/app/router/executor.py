@@ -1,17 +1,17 @@
 import asyncio
 import json
 import logging
+import re
 import time
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from decimal import Decimal
-from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
-import duckdb
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlglot import exp
 
 from app.core.cancellation import CancellationObservation, warehouse_cancellation
 from app.core.contracts import (
@@ -25,14 +25,13 @@ from app.core.contracts import (
     SecurityContext,
 )
 from app.core.errors import ModelValidationError, SemanticBundleUnavailable
-from app.core.protocols import WarehouseAdapter
+from app.core.protocols import WarehouseAdapter, WarehouseResolver
 from app.router.cache_key import build_cache_key, sql_fingerprint
 from app.router.memory_cache import InMemoryLRUCache, SingleFlight
 from app.router.rollup_matcher import route_to_rollup
 from app.semantic.compiler import SemanticCompiler
 from app.semantic.guards import check_sample_size, grain_warnings
 from app.semantic.loader import SemanticLoader
-from app.semantic.registry import TenantSemanticRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -41,44 +40,47 @@ class FreshnessUnavailableError(RuntimeError):
     pass
 
 
+class SemanticSource(Protocol):
+    async def current(self) -> SemanticLoader: ...
+
+
+Watermark = tuple[str, datetime, bool]
+_TABLE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*){0,2}")
+
+
 class QueryExecutor:
     def __init__(
         self,
-        semantic: SemanticLoader | TenantSemanticRegistry,
-        warehouse: WarehouseAdapter,
+        semantic: SemanticLoader | SemanticSource,
+        warehouse: WarehouseAdapter | WarehouseResolver,
         metadata_engine: AsyncEngine,
-        duckdb_path: str | Path,
     ) -> None:
         self._semantic = semantic
         self._warehouse = warehouse
         self._metadata_engine = metadata_engine
-        self._duckdb_path = str(duckdb_path)
         self._compiler = SemanticCompiler()
         self._cache: InMemoryLRUCache[QueryResult] = InMemoryLRUCache()
         self._single_flight: SingleFlight[QueryResult] = SingleFlight()
         self._refresh_tasks: set[asyncio.Task[None]] = set()
         self._refresh_keys: set[str] = set()
 
-    @property
-    def warehouse(self) -> WarehouseAdapter:
-        return self._warehouse
+    async def semantic(self) -> SemanticLoader:
+        if isinstance(self._semantic, SemanticLoader):
+            return self._semantic
+        return await self._semantic.current()
 
-    @property
-    def duckdb_path(self) -> str:
-        return self._duckdb_path
+    def with_semantic(self, semantic: SemanticLoader) -> "QueryExecutor":
+        """A short-lived executor over another bundle (e.g. a draft preview), same warehouses."""
+        return QueryExecutor(semantic, self._warehouse, self._metadata_engine)
 
-    @property
-    def platform_semantic(self) -> SemanticLoader:
-        return (
-            self._semantic.baseline
-            if isinstance(self._semantic, TenantSemanticRegistry)
-            else self._semantic
-        )
-
-    async def semantic_for_tenant(self, tenant_id: str) -> SemanticLoader:
-        if isinstance(self._semantic, TenantSemanticRegistry):
-            return await self._semantic.get(tenant_id)
-        return self._semantic
+    async def warehouse_for(
+        self, semantic: SemanticLoader, model: dict[str, Any]
+    ) -> WarehouseAdapter:
+        if isinstance(self._warehouse, WarehouseAdapter):
+            return self._warehouse
+        source_name = model["model"].get("data_source")
+        config = semantic.data_sources.get(source_name, {}) if source_name else {}
+        return await self._warehouse.adapter_for(source_name, config)
 
     async def execute(
         self,
@@ -93,16 +95,15 @@ class QueryExecutor:
         started = time.perf_counter()
         trace = trace_id or str(uuid.uuid4())
         request_id = intent.client_request_id or str(uuid.uuid4())
-        semantic = await self.semantic_for_tenant(context.tenant_id)
+        semantic = await self.semantic()
         if expected_semantic_version is not None and (
             semantic.semantic_version != expected_semantic_version
         ):
             raise ModelValidationError("The semantic version changed; resubmit the request")
         model = semantic.get_model(intent.model)
-        source_table = model["model"]["sql_table"]
-        generation, published_at, rollup_is_current = await asyncio.to_thread(
-            self._read_watermark, source_table
-        )
+        warehouse = await self.warehouse_for(semantic, model)
+        watermark = await self._read_watermark(semantic, model, warehouse)
+        generation, published_at, rollup_is_current = watermark or ("unknown", None, False)
         selected_model, served_via_rollup = route_to_rollup(model, intent)
         if served_via_rollup and not rollup_is_current:
             selected_model = model
@@ -129,13 +130,12 @@ class QueryExecutor:
             warehouse_started = time.perf_counter()
             observation_token = warehouse_cancellation.set(cancellation)
             try:
-                rows = await self._warehouse.execute_cancellable(compiled.sql, compiled.parameters)
+                rows = await warehouse.execute_cancellable(compiled.sql, compiled.parameters)
             finally:
                 warehouse_cancellation.reset(observation_token)
             warehouse_ms = (time.perf_counter() - warehouse_started) * 1000
-            current_generation, _, current_rollup = await asyncio.to_thread(
-                self._read_watermark, source_table
-            )
+            current = await self._read_watermark(semantic, model, warehouse)
+            current_generation, _, current_rollup = current or ("unknown", None, False)
             if current_generation != generation or (served_via_rollup and not current_rollup):
                 raise FreshnessUnavailableError("data changed during query execution; retry")
             query_data = self._shape_data(
@@ -149,9 +149,7 @@ class QueryExecutor:
                 metric = self._metric(model, metric_name)
                 count_column = f"__n_{metric_name}"
                 warnings.extend(check_sample_size(metric, rows, count_column))
-            fresh = (datetime.now(UTC) - published_at).total_seconds() <= model["model"].get(
-                "freshness", {}
-            ).get("max_staleness_minutes", 1440) * 60
+            fresh = self._within_freshness_target(model, published_at)
             provenance = Provenance(
                 certification_tier=model["model"].get("tier", "sandbox"),
                 semantic_version=semantic.semantic_version,
@@ -159,7 +157,9 @@ class QueryExecutor:
                 as_of_date_applied=intent.as_of_date,
                 data_freshness_at=published_at,
                 freshness_generation=generation,
-                freshness_status="fresh" if fresh else "stale",
+                freshness_status=(
+                    "unknown" if published_at is None else "fresh" if fresh else "stale"
+                ),
                 cache_status="miss",
                 served_via_rollup=served_via_rollup,
                 execution_ms=warehouse_ms,
@@ -172,7 +172,7 @@ class QueryExecutor:
                 compiled_sql_hash=sql_fingerprint(compiled.sql),
             )
             state = "data_present" if rows else "true_zero_empty"
-            if rows and not fresh:
+            if rows and published_at is not None and not fresh:
                 state = "syncing_stale"
             return QueryResult(
                 request_id=request_id,
@@ -185,8 +185,7 @@ class QueryExecutor:
 
         async def verify_job_version() -> None:
             if expected_semantic_version is not None and (
-                (await self.semantic_for_tenant(context.tenant_id)).semantic_version
-                != expected_semantic_version
+                (await self.semantic()).semantic_version != expected_semantic_version
             ):
                 raise ModelValidationError(
                     "The semantic version changed; resubmit the request"
@@ -194,14 +193,12 @@ class QueryExecutor:
 
         cached = await self._cache.get(key)
         if cached is not None:
-            freshness = model["model"].get("freshness", {})
-            within_freshness_target = (
-                datetime.now(UTC) - published_at
-            ).total_seconds() <= freshness.get("max_staleness_minutes", 1440) * 60
-            cache_is_fresh = (
-                cached.provenance.freshness_generation == generation
-                and within_freshness_target
-                and cached.provenance.freshness_status == "fresh"
+            cache_is_fresh = cached.provenance.freshness_generation == generation and (
+                cached.provenance.freshness_status == "unknown"
+                or (
+                    self._within_freshness_target(model, published_at)
+                    and cached.provenance.freshness_status == "fresh"
+                )
             )
             if cache_is_fresh:
                 result = self._with_request_identity(cached, request_id, trace, "hit_fresh")
@@ -249,7 +246,7 @@ class QueryExecutor:
         status = "coalesced" if coalesced else "miss"
         result = self._with_request_identity(result, request_id, trace, status)
         await verify_job_version()
-        if not result.provenance.freshness_status == "stale":
+        if result.provenance.freshness_status != "stale":
             await self._cache.set(key, result, ttl_seconds=60)
         await self._audit(
             result,
@@ -296,25 +293,44 @@ class QueryExecutor:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
 
-    def _read_watermark(self, source_table: str) -> tuple[str, datetime, bool]:
+    @staticmethod
+    def _within_freshness_target(model: dict[str, Any], published_at: datetime | None) -> bool:
+        if published_at is None:
+            return False
+        limit = model["model"].get("freshness", {}).get("max_staleness_minutes", 1440) * 60
+        return bool((datetime.now(UTC) - published_at).total_seconds() <= limit)
+
+    async def _read_watermark(
+        self, semantic: SemanticLoader, model: dict[str, Any], warehouse: WarehouseAdapter
+    ) -> Watermark | None:
+        """Read the ingestion watermark, or ``None`` when the data source has none configured."""
+        source_name = model["model"].get("data_source")
+        config = semantic.data_sources.get(source_name, {}) if source_name else {}
+        table = config.get("watermark_table")
+        if not table:
+            return None
+        source_table = model["model"]["sql_table"]
+        if not isinstance(table, str) or not _TABLE_NAME.fullmatch(table):
+            raise FreshnessUnavailableError(f"invalid watermark_table for {source_name}")
+        query = (
+            exp.select("generation", "published_at", "rollup_table", "rollup_generation")
+            .from_(exp.to_table(table))
+            .where(exp.column("source_table").eq(exp.Placeholder(this="source_table")))
+            .sql(dialect="duckdb")
+        )
         try:
-            with duckdb.connect(self._duckdb_path, read_only=True) as connection:
-                row = connection.execute(
-                    """
-                    SELECT generation, published_at, rollup_table, rollup_generation
-                    FROM caliper_ingestion_watermarks
-                    WHERE source_table = ?
-                    """,
-                    [source_table],
-                ).fetchone()
-        except duckdb.Error as exc:
+            rows = await warehouse.execute_cancellable(query, {"source_table": source_table})
+        except Exception as exc:  # noqa: BLE001 - any adapter failure means "unknown freshness"
             raise FreshnessUnavailableError(
                 f"cannot read freshness watermark for {source_table}"
             ) from exc
-        if row is None or not row[0] or not isinstance(row[1], datetime):
+        row = rows[0] if rows else None
+        if row is None or not row.get("generation") or not isinstance(
+            row.get("published_at"), datetime
+        ):
             raise FreshnessUnavailableError(f"freshness watermark missing for {source_table}")
-        published_value = row[1]
-        published_at: datetime = (
+        published_value: datetime = row["published_at"]
+        published_at = (
             published_value.replace(tzinfo=UTC)
             if published_value.tzinfo is None
             else published_value
@@ -323,16 +339,13 @@ class QueryExecutor:
             raise FreshnessUnavailableError(
                 f"freshness watermark for {source_table} is in the future"
             )
-        model_rollup = next(
-            (
-                model["model"].get("rollup_table")
-                for model in self.platform_semantic.models.values()
-                if model["model"]["sql_table"] == source_table
-            ),
-            None,
+        rollup = model["model"].get("rollup_table")
+        is_current = bool(
+            rollup
+            and row.get("rollup_table") == rollup
+            and row.get("rollup_generation") == row["generation"]
         )
-        is_current = bool(model_rollup and row[2] == model_rollup and row[3] == row[0])
-        return str(row[0]), published_at, is_current
+        return str(row["generation"]), published_at, is_current
 
     @staticmethod
     def _metric(model: dict[str, Any], name: str) -> dict[str, Any]:
@@ -468,7 +481,11 @@ class QueryExecutor:
             "masked_columns_active": result.provenance.masked_columns_active,
             "freshness_status": result.provenance.freshness_status,
             "freshness_generation": result.provenance.freshness_generation,
-            "freshness_at": result.provenance.data_freshness_at.isoformat(),
+            "freshness_at": (
+                result.provenance.data_freshness_at.isoformat()
+                if result.provenance.data_freshness_at
+                else None
+            ),
         }
         async with self._metadata_engine.begin() as connection:
             await connection.execute(
@@ -517,9 +534,7 @@ class QueryExecutor:
         total_ms: float,
     ) -> None:
         try:
-            semantic_version = (
-                await self.semantic_for_tenant(context.tenant_id)
-            ).semantic_version
+            semantic_version = (await self.semantic()).semantic_version
         except SemanticBundleUnavailable as exc:
             logger.warning("Cannot resolve semantic version for failed query: %s", exc)
             semantic_version = "unavailable"

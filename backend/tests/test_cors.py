@@ -8,7 +8,7 @@ from app.main import app
 async def test_frontend_proposal_preflight_allows_idempotency_key():
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.options(
-            "/api/v1/drafts/example/propose",
+            "/api/v1/drafts/example/submit",
             headers={
                 "Origin": "http://localhost:5173",
                 "Access-Control-Request-Method": "POST",

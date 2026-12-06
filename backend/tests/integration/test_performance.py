@@ -10,8 +10,6 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy import text
 
-from app.router.executor import QueryExecutor
-
 
 def _p95(values: list[float]) -> float:
     return sorted(values)[math.ceil(len(values) * 0.95) - 1]
@@ -60,11 +58,9 @@ async def test_rollup_and_interactive_cache_latency(
             assert response.json()["provenance"]["cache_status"] == "hit_fresh"
 
         executor = query_app.state.query_executor
-        raw_semantic = deepcopy(executor._semantic)
+        raw_semantic = deepcopy(await executor.semantic())
         raw_semantic.models["cohort_performance"]["model"]["rollup_table"] = None
-        raw_executor = QueryExecutor(
-            raw_semantic, executor._warehouse, metadata_engine, seeded_database
-        )
+        raw_executor = executor.with_semantic(raw_semantic)
         query_app.state.query_executor = raw_executor
         try:
             for index in range(-5, 50):
@@ -97,10 +93,14 @@ async def test_rollup_and_interactive_cache_latency(
             0
         ]
         rollups = connection.execute("SELECT COUNT(*) FROM rollup_cohort_additive").fetchone()[0]
-    generation, _, _ = query_app.state.query_executor._read_watermark(
-        "fct_account_monthly_snapshots"
+    executor = query_app.state.query_executor
+    semantic = await executor.semantic()
+    model = semantic.get_model("cohort_performance")
+    watermark = await executor._read_watermark(
+        semantic, model, await executor.warehouse_for(semantic, model)
     )
-    semantic_version = query_app.state.query_executor._semantic.semantic_version
+    generation = watermark[0] if watermark else "unknown"
+    semantic_version = semantic.semantic_version
     print(
         f"Environment: {platform.system()} {platform.machine()}, "
         f"Python {platform.python_version()}, "

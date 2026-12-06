@@ -11,8 +11,9 @@ from app.adapters.postgres_adapter import PostgresAdapter
 
 
 class _SlowPostgresWarehouse:
-    def __init__(self, adapter, delay_seconds: float) -> None:
+    def __init__(self, adapter, delay_seconds: float, watermarks) -> None:
         self.adapter = adapter
+        self.watermarks = watermarks
         self.delay_seconds = delay_seconds
         self.prefix = f"caliper_cancel_{uuid.uuid4().hex}"
         self.started = 0
@@ -20,6 +21,8 @@ class _SlowPostgresWarehouse:
         self.completed = 0
 
     async def execute_cancellable(self, sql, parameters):
+        if "source_table" in parameters:  # freshness watermark lookup
+            return await self.watermarks.execute_cancellable(sql, parameters)
         index = self.started
         self.started += 1
         try:
@@ -73,7 +76,7 @@ async def test_rapid_filter_disconnects_interrupt_started_database_queries(
     assert chaos_ms >= 2000
     dsn = metadata_engine.url.set(drivername="postgresql").render_as_string(hide_password=False)
     adapter = await PostgresAdapter.connect(dsn, min_size=1, max_size=5)
-    warehouse = _SlowPostgresWarehouse(adapter, chaos_ms / 1000)
+    warehouse = _SlowPostgresWarehouse(adapter, chaos_ms / 1000, query_app.state.demo_warehouse)
     query_app.state.query_executor._warehouse = warehouse
     subject = f"cancel_{uuid.uuid4().hex}"
     headers = authorization(subject=subject)
@@ -144,19 +147,6 @@ async def test_rapid_filter_disconnects_interrupt_started_database_queries(
                 assert {row.status: row.count for row in audit} == {
                     "cancelled": attempts + 1,
                     "completed": 2,
-                }
-                telemetry = await connection.execute(
-                    text(
-                        "SELECT event_type, COUNT(*) AS count FROM product_events "
-                        "WHERE subject_id=:subject "
-                        "AND attributes->>'measurement'='warehouse_interrupt_v2' "
-                        "GROUP BY event_type"
-                    ),
-                    {"subject": subject},
-                )
-                assert {row.event_type: row.count for row in telemetry} == {
-                    "client_aborted": attempts + 1,
-                    "warehouse_cancelled": attempts,
                 }
             print(
                 f"Started and disconnected: {attempts}; actual database interruptions: "

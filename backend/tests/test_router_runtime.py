@@ -51,7 +51,7 @@ def test_executor_serves_rollup_and_cache_with_fresh_provenance(
     async def run() -> None:
         adapter = DuckDBAdapter(seeded_database, read_only=True)
         engine = _AuditEngine()
-        executor = QueryExecutor(semantic_loader, adapter, engine, seeded_database)
+        executor = QueryExecutor(semantic_loader, adapter, engine)
         intent = QueryIntent(
             model="cohort_performance",
             metrics=["cohort_loss_or_churn_rate", "active_volume"],
@@ -93,7 +93,7 @@ def test_executor_serves_stale_cache_while_refreshing_generation(
 
     async def run() -> None:
         adapter = DuckDBAdapter(database, read_only=True)
-        executor = QueryExecutor(semantic_loader, adapter, _AuditEngine(), database)
+        executor = QueryExecutor(semantic_loader, adapter, _AuditEngine())
         intent = QueryIntent(
             model="cohort_performance",
             metrics=["cohort_loss_or_churn_rate", "active_volume"],
@@ -147,10 +147,13 @@ def test_stale_refresh_coalesces_and_missing_watermark_fails_closed(
 
     async def run() -> None:
         warehouse = Warehouse()
-        executor = QueryExecutor(semantic_loader, warehouse, _AuditEngine(), seeded_database)
+        executor = QueryExecutor(semantic_loader, warehouse, _AuditEngine())
         generation = "first"
         published = datetime.now(UTC)
-        executor._read_watermark = lambda source: (generation, published, False)
+        async def watermark(*_args):
+            return generation, published, False
+
+        executor._read_watermark = watermark
         context = SecurityContext(subject="analyst", tenant_id="acme_corp")
         intent = QueryIntent(model="orders", metrics=["order_count"])
         await executor.execute(intent, context)
@@ -163,7 +166,7 @@ def test_stale_refresh_coalesces_and_missing_watermark_fails_closed(
         assert fresh.data.columns["order_count"] == [2]
         assert fresh.provenance.freshness_generation == "second"
 
-        def missing(source):
+        async def missing(*_args):
             raise FreshnessUnavailableError("missing watermark")
 
         executor._read_watermark = missing
@@ -176,7 +179,7 @@ def test_stale_refresh_coalesces_and_missing_watermark_fails_closed(
 def test_executor_distinguishes_empty_aggregate_from_zero(semantic_loader, seeded_database) -> None:
     async def run() -> None:
         adapter = DuckDBAdapter(seeded_database, read_only=True)
-        executor = QueryExecutor(semantic_loader, adapter, _AuditEngine(), seeded_database)
+        executor = QueryExecutor(semantic_loader, adapter, _AuditEngine())
         context = SecurityContext(subject="analyst", tenant_id="acme_corp")
         intent = QueryIntent.model_validate(
             {
@@ -204,7 +207,7 @@ def test_query_rejects_changed_generation_during_execution(
             return [{"order_count": 1}]
 
     async def run() -> None:
-        executor = QueryExecutor(semantic_loader, Warehouse(), _AuditEngine(), seeded_database)
+        executor = QueryExecutor(semantic_loader, Warehouse(), _AuditEngine())
         published = datetime.now(UTC)
         watermarks = iter(
             [
@@ -214,7 +217,10 @@ def test_query_rejects_changed_generation_during_execution(
                 ("second", published, False),
             ]
         )
-        executor._read_watermark = lambda source: next(watermarks)
+        async def watermark(*_args):
+            return next(watermarks)
+
+        executor._read_watermark = watermark
         intent = QueryIntent(model="orders", metrics=["order_count"])
         context = SecurityContext(subject="analyst", tenant_id="acme_corp")
         with pytest.raises(FreshnessUnavailableError, match="changed during"):
@@ -243,9 +249,10 @@ def test_watermark_rejects_future_publication(semantic_loader, tmp_path) -> None
         )
     adapter = DuckDBAdapter(database)
     try:
-        executor = QueryExecutor(semantic_loader, adapter, _AuditEngine(), database)
+        executor = QueryExecutor(semantic_loader, adapter, _AuditEngine())
+        model = semantic_loader.get_model("orders")
         with pytest.raises(FreshnessUnavailableError, match="future"):
-            executor._read_watermark("fct_orders")
+            asyncio.run(executor._read_watermark(semantic_loader, model, adapter))
     finally:
         adapter.close()
 
@@ -303,7 +310,12 @@ def test_singleflight_timeout_does_not_cancel_other_waiters(
 
     async def run() -> None:
         adapter = SlowWarehouse()
-        executor = QueryExecutor(semantic_loader, adapter, _AuditEngine(), seeded_database)
+        executor = QueryExecutor(semantic_loader, adapter, _AuditEngine())
+
+        async def no_watermark(*_args):
+            return None
+
+        executor._read_watermark = no_watermark
         context = SecurityContext(subject="analyst", tenant_id="acme_corp")
         base = {
             "model": "orders",
@@ -526,3 +538,31 @@ def test_postgres_adapter_renders_parameterized_duckdb_sql() -> None:
     assert "tenant_id = $1" in sql
     assert "origin_month IN ($2, $3)" in sql
     assert values == ["acme", "2025-01-01", "2025-02-01"]
+
+
+def test_sources_without_watermark_report_unknown_freshness(
+    semantic_loader, seeded_database
+) -> None:
+    files = dict(semantic_loader.source_files)
+    files["project.yaml"] = b"data_sources:\n  primary_warehouse:\n    adapter: duckdb\n"
+    semantic = type(semantic_loader).from_files(files)
+
+    async def run() -> None:
+        adapter = DuckDBAdapter(seeded_database, read_only=True)
+        executor = QueryExecutor(semantic, adapter, _AuditEngine())
+        context = SecurityContext(subject="analyst", tenant_id="acme_corp")
+        intent = QueryIntent(
+            model="cohort_performance",
+            metrics=["active_volume"],
+            dimensions=[{"name": "origin_month"}],
+        )
+        first = await executor.execute(intent, context)
+        second = await executor.execute(intent, context)
+        assert first.provenance.freshness_status == "unknown"
+        assert first.provenance.data_freshness_at is None
+        assert not first.provenance.served_via_rollup
+        assert first.state_classification == "data_present"
+        assert second.provenance.cache_status == "hit_fresh"
+        adapter.close()
+
+    asyncio.run(run())

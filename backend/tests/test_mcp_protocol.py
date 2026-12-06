@@ -19,11 +19,10 @@ _SECRET = "local-mcp-protocol-test-secret-that-is-long-enough"
 
 class _QueryExecutor:
     def __init__(self, semantic):
-        self.semantic = semantic
+        self._semantic = semantic
 
-    async def semantic_for_tenant(self, tenant_id):
-        assert tenant_id == "acme_corp"
-        return self.semantic
+    async def semantic(self):
+        return self._semantic
 
     async def execute(self, intent, context):
         assert intent.source_surface == "mcp_agent"
