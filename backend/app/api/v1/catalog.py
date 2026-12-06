@@ -4,6 +4,7 @@ from fastapi import APIRouter, Query, Request
 
 from app.api.dependencies import require_scope, security_context_dependency
 from app.core.contracts import SecurityContext
+from app.semantic.loader import SemanticLoader
 
 router = APIRouter(prefix="/api/v1/catalog", tags=["catalog"])
 
@@ -15,7 +16,13 @@ async def get_catalog(
     context: SecurityContext = security_context_dependency,
 ) -> dict[str, object]:
     require_scope(context, "catalog:read")
-    semantic = request.app.state.semantic
+    semantic = await request.app.state.query_executor.semantic_for_tenant(context.tenant_id)
+    return catalog_payload(semantic, context, search)
+
+
+def catalog_payload(
+    semantic: SemanticLoader, context: SecurityContext, search: str
+) -> dict[str, object]:
     needle = search.casefold().strip()
     models: list[dict[str, object]] = []
     for model in semantic.models.values():

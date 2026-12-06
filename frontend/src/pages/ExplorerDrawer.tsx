@@ -9,6 +9,7 @@ interface ExplorerDrawerProps {
   intent: QueryIntent;
   onClose: () => void;
   onGlossarySelect?: (term: string) => void;
+  onExplore?: () => void;
 }
 
 interface ExplorationDraft {
@@ -19,7 +20,7 @@ interface ExplorationDraft {
   filterValue: string;
 }
 
-export function ExplorerDrawer({ intent, onClose, onGlossarySelect }: ExplorerDrawerProps) {
+export function ExplorerDrawer({ intent, onClose, onGlossarySelect, onExplore }: ExplorerDrawerProps) {
   const firstFilter = intent.filters?.[0];
   const [draft, setDraft] = useState<ExplorationDraft>({
     model: intent.model,
@@ -96,6 +97,7 @@ export function ExplorerDrawer({ intent, onClose, onGlossarySelect }: ExplorerDr
       order_by: draft.dimension ? [{ field: draft.dimension, direction: "asc" }] : [],
       as_of_date: changedModel ? null : intent.as_of_date,
     }));
+    onExplore?.();
   };
   const result = query.data;
   const columns = result?.data.schema ?? [];

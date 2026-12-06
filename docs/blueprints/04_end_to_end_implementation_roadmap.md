@@ -180,12 +180,12 @@ The following measurements are local acceptance evidence, not production SLO cla
 
 ### Concrete Tasks
 
-1. **Visual Metric Draft Studio (`api/v1/drafts.py`, `MetricDraftModal.tsx`):** Let analysts draft and preview metrics visually and export clean YAML / automated Git PRs.
-2. **Opt-In Maker-Checker & Snapshot Freeze (`gateway/approvals.py`, `ApprovalQueueView.tsx`):** Activate four-eyes sign-off UI and period-end snapshot locking for `tier: regulated` models; verify `tests/security/test_maker_checker.py`.
-3. **Shadow Dual-Run Reconciliation Panel (`api/v1/reconcile.py`, `ReconciliationPanel.tsx`):** Build side-by-side Legacy vs. Caliper comparison logging and root-cause tagging to smooth enterprise cutovers.
-4. **Governed CSV Export (`api/v1/phase4.py`):** Export bounded RLS-enforced results, using the existing background worker for larger requests; live Excel/Google Sheets connectors are deferred.
-5. **Built-In 3-Pillar SLO & Adoption Health Dashboard (`slo_telemetry.yaml`, `SloHealthView.tsx`):** Dogfood Caliper on its own `query_audit_logs` and `reconciliation_runs`.
-6. **Governed MCP AI Server (`api/mcp/server.py`):** Expose `list_semantic_catalog`, `lookup_glossary_term`, and `run_metric_query` with full RLS enforcement.
+1. **Visual metric drafts:** Create bounded sum, average, and ratio definitions; privately preview and export YAML.
+2. **Maker-checker releases and frozen results:** Independently approve immutable bundles and frozen query results; require protected GitHub checks and explicit tenant activation.
+3. **Reconciliation:** Compare exact legacy and Caliper values and record authorized explanations.
+4. **Governed exports:** Offer bounded CSV and user-initiated Excel/Google Sheets refresh through short-lived single-use codes.
+5. **SLO and adoption health:** Derive measured values from tenant-scoped query, inventory, session, and synthetic-canary evidence; surface missing evidence as unknown.
+6. **Governed MCP:** Expose `list_semantic_catalog`, `lookup_glossary_term`, and `run_metric_query` through the canonical secured executor.
 
 ### Feature Verification Steps
 
@@ -194,8 +194,8 @@ The following measurements are local acceptance evidence, not production SLO cla
 | Visual metric drafts | Create valid and invalid formulas, preview a private sandbox metric, export YAML, and propose through the configured Git provider. Test provider failure and retry. | Preview matches canonical execution; exported YAML reloads; ownership/glossary/security are present; failed proposals show errors and retries do not create duplicates. |
 | Maker-checker and frozen snapshots | Attempt self-approval, unauthorized/cross-tenant approval, concurrent decisions, and operational vs. regulated promotion. Freeze a period, then ingest a late adjustment. | Four-eyes protection exists in API and DB; promotion follows tier policy; frozen results remain reproducible and auditable. |
 | Reconciliation | Compare a matched pair, a genuine mismatch, and an explained legacy defect; exercise timezone/null/late-arrival differences and explanation sign-off. | Stored comparisons expose causes; unmatched differences remain open; only authorized explanations count toward cutover readiness. |
-| CSV export (live sheets deferred) | Export data under restricted and unmask contexts; test formula injection, expired tokens, failures, and background export load. | Values match the canonical query result; no bypass of RLS/masking; exports are audited without starving interactive work. |
-| SLO/adoption health | Generate known query, view, cancellation, reconciliation, export, and draft events; recompute each displayed metric independently, including empty windows. | Available pillars match source events; denominators/time windows and missing-data states are explicit; alerts trigger at documented thresholds. Unimplemented sources remain unknown. |
+| CSV and spreadsheet refresh | Export or refresh under restricted and unmask contexts; test formula injection, single-use/expired codes, version changes, and actual client hosts. | Values match the canonical query result; no bypass of RLS/masking; limits and failures are explicit. Real Excel/Google hosts remain to be verified. |
+| SLO/adoption health | Generate known query, view, cancellation, reconciliation, export, inventory, and canary events; recompute each displayed metric independently, including empty windows. | Available pillars match source events; denominators/time windows and missing-data states are explicit; alerts trigger at documented thresholds. |
 | Governed MCP | Call all three tools from a real MCP client; compare results with API/dashboard requests under the same intent and identity; test invalid/expired identity and cross-tenant attempts. | Catalog/glossary/query contracts agree across surfaces; the canonical security path is enforced; failures and provenance are surfaced accurately. |
 
 ### Phase 4 Exit Gate (Stage 1 Launch Readiness)
@@ -204,7 +204,7 @@ The following measurements are local acceptance evidence, not production SLO cla
 * `SloHealthView` tracks all 3 SLO pillars live.
 * Stage 1 SLO targets verified locally: p95 live query $\le 3.0\text{ s}$, cache/rollup hit ratio $\ge 75\%$, security canary pass rate $= 100\%$.
 
-**Implementation status: Partial; Phase 4 is not launch-ready.** The current code provides drafts, opt-in approvals, frozen exact query results, reconciliation, bounded CSV, partial SLO telemetry, and an authenticated MCP server. Live spreadsheet connectors are deferred, several SLO inputs remain unknown, and external MCP-client/provider/database verification is still required. App-managed approval does not prevent bypass through direct Git or deployment access; enforce branch protection and deployment policy outside the application.
+**Implementation status: Implemented locally; Phase 4 is not launch-ready.** Local PostgreSQL-backed tests and a real MCP protocol client exercise tenant isolation, governance, and SLO evidence. GitHub provider and spreadsheet host tests are simulated: a real protected repository, deployment target, production identity, and actual Excel/Google clients still require acceptance. Synthetic canaries do not prove production security. Semantic staging and baseline migration have operational constraints; see [operations](../operations.md). App-managed approval cannot prevent direct Git, database, or deployment administrators from bypassing controls.
 
 ## Phase 5: Trigger-Driven Scale-Up Playbook (Post-MVP Infrastructure)
 

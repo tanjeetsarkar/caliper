@@ -8,15 +8,17 @@ interface PointAnnotationProps {
   target: Record<string, unknown>;
   filterContext: Record<string, unknown>;
   readOnly?: boolean;
+  onSaved?: (dashboardId: string) => void;
 }
 
-export function PointAnnotation({ dashboardId, target, filterContext, readOnly }: PointAnnotationProps) {
+export function PointAnnotation({ dashboardId, target, filterContext, readOnly, onSaved }: PointAnnotationProps) {
   const [note, setNote] = useState("");
   const queryClient = useQueryClient();
   const mutation = useMutation({
     mutationFn: () => createAnnotation(dashboardId ?? "", target, note, filterContext),
-    onSuccess: async () => {
+    onSuccess: async (annotation) => {
       setNote("");
+      onSaved?.(annotation.dashboard_id);
       await queryClient.invalidateQueries({ queryKey: ["annotations", dashboardId] });
     },
   });

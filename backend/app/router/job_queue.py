@@ -16,12 +16,17 @@ logger = logging.getLogger(__name__)
 
 
 class PostgresJobQueue:
-    def __init__(self, engine: AsyncEngine, semantic_version: str) -> None:
+    def __init__(self, engine: AsyncEngine, semantic_version: str | None = None) -> None:
         self._engine = engine
         self._semantic_version = semantic_version
 
     async def enqueue(
-        self, intent: QueryIntent, context: SecurityContext, trace_id: str | None = None
+        self,
+        intent: QueryIntent,
+        context: SecurityContext,
+        trace_id: str | None = None,
+        *,
+        semantic_version: str | None = None,
     ) -> str:
         job_id = uuid.uuid4()
         request_id = intent.client_request_id or str(uuid.uuid4())
@@ -33,11 +38,14 @@ class PostgresJobQueue:
             or context.expires_at <= now
         ):
             raise ValueError("background job requires unexpired authorization")
+        version = semantic_version or self._semantic_version
+        if not version:
+            raise ValueError("background job requires a tenant semantic version")
         payload = json.dumps(
             {
                 "intent": intent.model_dump(mode="json"),
                 "security_context": context.model_dump(mode="json"),
-                "semantic_version": self._semantic_version,
+                "semantic_version": version,
                 "trace_id": trace_id or request_id,
             }
         )
@@ -295,6 +303,9 @@ async def run_worker(queue: PostgresJobQueue, executor: QueryExecutor) -> None:
                 trace_id = payload["trace_id"]
             intent = QueryIntent.model_validate(payload["intent"])
             context = SecurityContext.model_validate(payload["security_context"])
+            semantic_version = payload.get("semantic_version")
+            if not isinstance(semantic_version, str) or not semantic_version:
+                raise ValueError("background job semantic version is missing")
             if (
                 context.subject != job["subject_id"]
                 or context.tenant_id != job["tenant_id"]
@@ -307,7 +318,10 @@ async def run_worker(queue: PostgresJobQueue, executor: QueryExecutor) -> None:
                 raise ValueError("background job authorization is invalid or expired")
             remaining = (job["expires_at"] - datetime.now(UTC)).total_seconds()
             result = await asyncio.wait_for(
-                executor.execute(intent, context, trace_id), timeout=max(remaining, 0)
+                executor.execute(
+                    intent, context, trace_id, expected_semantic_version=semantic_version
+                ),
+                timeout=max(remaining, 0),
             )
         except asyncio.CancelledError:
             await queue.requeue(job_id, attempt)

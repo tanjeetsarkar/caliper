@@ -28,7 +28,7 @@ async def test_query_completion_does_not_hang_if_disconnect_check_swallows_cance
             return False
         return False
 
-    async def execute(intent, context, trace_id):
+    async def execute(intent, context, trace_id, *, cancellation):
         await entered.wait()
         return result
 
@@ -50,6 +50,7 @@ async def test_query_completion_does_not_hang_if_disconnect_check_swallows_cance
         finish.set()
         if not pending.done():
             await asyncio.wait_for(pending, timeout=1)
+
 
 @pytest.mark.asyncio
 async def test_query_errors_return_traces_and_persist_failure_audits(

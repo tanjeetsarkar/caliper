@@ -2,22 +2,28 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import {
+  activateSemanticRelease,
   createFrozenSnapshot,
   createMetricDraft,
   createReconciliation,
+  createSpreadsheetRefreshCode,
   decideApproval,
   explainReconciliation,
   exportCsv,
   exportMetricDraftYaml,
   fetchApprovals,
   fetchCatalog,
+  fetchCapabilities,
   fetchFrozenSnapshot,
   fetchFrozenSnapshots,
   fetchMetricDrafts,
   fetchReconciliations,
+  fetchSemanticReleaseFiles,
+  fetchSemanticReleases,
   fetchSloHealth,
   previewMetricDraft,
   proposeMetricDraft,
+  runSecurityCanary,
   type MetricDraftInput,
   type QueryIntent,
 } from "../../api/client";
@@ -41,12 +47,16 @@ export function Phase4Panel({ intent, onClose }: Phase4PanelProps) {
   const [tab, setTab] = useState<Phase4Tab>("drafts");
   const [selectedDraftId, setSelectedDraftId] = useState("");
   const [selectedSnapshotId, setSelectedSnapshotId] = useState("");
+  const [selectedReleaseId, setSelectedReleaseId] = useState("");
   const [previewVisible, setPreviewVisible] = useState(false);
   const [note, setNote] = useState("");
   const [csvLimit, setCsvLimit] = useState(2000);
-  const proposalKeys = useRef<Record<string, string>>({});
+  const [snapshotDate, setSnapshotDate] = useState(intent.as_of_date ?? "");
   const exportController = useRef<AbortController | null>(null);
   const panelRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    setSnapshotDate(intent.as_of_date ?? "");
+  }, [intent.as_of_date]);
   useEffect(() => {
     panelRef.current?.focus();
     const closeOnEscape = (event: KeyboardEvent) => {
@@ -72,6 +82,16 @@ export function Phase4Panel({ intent, onClose }: Phase4PanelProps) {
     queryFn: ({ signal }) => fetchApprovals(signal),
     enabled: tab === "approvals",
   });
+  const releases = useQuery({
+    queryKey: ["semantic-releases"],
+    queryFn: ({ signal }) => fetchSemanticReleases(signal),
+    enabled: tab === "approvals",
+  });
+  const releaseFiles = useQuery({
+    queryKey: ["semantic-release-files", selectedReleaseId],
+    queryFn: ({ signal }) => fetchSemanticReleaseFiles(selectedReleaseId, signal),
+    enabled: Boolean(selectedReleaseId) && tab === "approvals",
+  });
   const snapshots = useQuery({
     queryKey: ["phase4-snapshots"],
     queryFn: ({ signal }) => fetchFrozenSnapshots(signal),
@@ -93,10 +113,12 @@ export function Phase4Panel({ intent, onClose }: Phase4PanelProps) {
     enabled: tab === "health",
     refetchInterval: 60_000,
   });
+  const capabilities = useQuery({
+    queryKey: ["capabilities"],
+    queryFn: ({ signal }) => fetchCapabilities(signal),
+    enabled: tab === "health",
+  });
   const model = catalog.data?.models.find((entry) => entry.name === intent.model);
-  const sources = model?.metrics.filter(
-    (metric) => metric.type === "sum" || metric.type === "avg",
-  ) ?? [];
   const glossaryRefs = catalog.data?.glossary ?? [];
   const selectedDraft = drafts.data?.find((draft) => draft.id === selectedDraftId);
   const previewIntent = useMemo(
@@ -127,6 +149,10 @@ export function Phase4Panel({ intent, onClose }: Phase4PanelProps) {
     analyst_guidance: "",
     glossary_refs: [],
   });
+  const sources = model?.metrics.filter(
+    (metric) => metric.type === "sum" || metric.type === "avg" ||
+      (form.aggregation === "ratio" && (metric.type === "count" || metric.type === "count_distinct")),
+  ) ?? [];
   const createDraft = useMutation({
     mutationFn: () => createMetricDraft(form),
     onSuccess: async (draft) => {
@@ -145,14 +171,14 @@ export function Phase4Panel({ intent, onClose }: Phase4PanelProps) {
   });
   const propose = useMutation({
     mutationFn: () => {
-      const key = proposalKeys.current[selectedDraftId] ?? crypto.randomUUID();
-      proposalKeys.current[selectedDraftId] = key;
+      const key = selectedDraft?.provider_key ?? `metric-draft-${selectedDraftId}`;
       return proposeMetricDraft(selectedDraftId, `Propose ${selectedDraft?.name ?? "metric"}`, key);
     },
     onSuccess: async () => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["phase4-drafts"] }),
         queryClient.invalidateQueries({ queryKey: ["phase4-approvals"] }),
+        queryClient.invalidateQueries({ queryKey: ["semantic-releases"] }),
       ]);
     },
   });
@@ -161,7 +187,19 @@ export function Phase4Panel({ intent, onClose }: Phase4PanelProps) {
       decideApproval(id, decision, note),
     onSuccess: async () => {
       setNote("");
-      await queryClient.invalidateQueries({ queryKey: ["phase4-approvals"] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["phase4-approvals"] }),
+        queryClient.invalidateQueries({ queryKey: ["semantic-releases"] }),
+      ]);
+    },
+  });
+  const activate = useMutation({
+    mutationFn: (id: string) => activateSemanticRelease(id),
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["semantic-releases"] }),
+        queryClient.invalidateQueries({ queryKey: ["phase4-catalog"] }),
+      ]);
     },
   });
   const freeze = useMutation({
@@ -169,12 +207,7 @@ export function Phase4Panel({ intent, onClose }: Phase4PanelProps) {
       createFrozenSnapshot({
         ...intent,
         client_request_id: null,
-        metrics: [intent.metrics[0]],
-        as_of_date: new Date().toISOString().slice(0, 10),
-        dimensions: [],
-        comparison: { enabled: false, mode: "previous_period" },
-        order_by: [],
-        limit: 100,
+        as_of_date: snapshotDate,
         execution_options: {
           priority: "interactive",
           timeout_ms: 15_000,
@@ -223,9 +256,6 @@ export function Phase4Panel({ intent, onClose }: Phase4PanelProps) {
       return exportCsv({
         ...intent,
         client_request_id: null,
-        dimensions: [],
-        comparison: { enabled: false, mode: "previous_period" },
-        order_by: [],
         limit: csvLimit,
         execution_options: {
           ...intent.execution_options,
@@ -240,11 +270,25 @@ export function Phase4Panel({ intent, onClose }: Phase4PanelProps) {
     },
     onSuccess: (text) => downloadText("caliper-export.csv", text, "text/csv;charset=utf-8"),
   });
+  const spreadsheet = useMutation({
+    mutationFn: () => createSpreadsheetRefreshCode({ ...intent, client_request_id: null }),
+  });
+  const canary = useMutation({
+    mutationFn: runSecurityCanary,
+    onSettled: async () => queryClient.invalidateQueries({ queryKey: ["phase4-slo"] }),
+  });
+  const { data: refreshCode, reset: clearRefreshCode } = spreadsheet;
+  useEffect(() => {
+    if (!refreshCode) return;
+    const delay = Math.max(0, Date.parse(refreshCode.expires_at) - Date.now());
+    const timeout = window.setTimeout(clearRefreshCode, delay);
+    return () => window.clearTimeout(timeout);
+  }, [refreshCode, clearRefreshCode]);
 
   const error = createDraft.error ?? preview.error ?? yamlExport.error ?? propose.error ??
-    decide.error ?? freeze.error ?? reconcile.error ?? explain.error ?? csv.error ??
+    decide.error ?? activate.error ?? freeze.error ?? reconcile.error ?? explain.error ?? csv.error ?? spreadsheet.error ?? canary.error ??
     catalog.error ?? drafts.error ?? approvals.error ?? snapshots.error ??
-    selectedSnapshot.error ?? reconciliations.error ?? health.error;
+    selectedSnapshot.error ?? releases.error ?? releaseFiles.error ?? reconciliations.error ?? health.error ?? capabilities.error;
   const errorMessage = error instanceof Error ? error.message : null;
 
   return (
@@ -268,7 +312,7 @@ export function Phase4Panel({ intent, onClose }: Phase4PanelProps) {
         </header>
         <p className="muted">
           Drafts, independent review, frozen query results, exact reconciliation, and service health.
-          GitHub configuration is required for pull requests; live spreadsheets remain deferred.
+          GitHub protection is required for activation; spreadsheet refresh is manual.
         </p>
         <div className="phase4-tabs" role="tablist" aria-label="Governance sections">
           {TABS.map((item) => (
@@ -324,8 +368,12 @@ export function Phase4Panel({ intent, onClose }: Phase4PanelProps) {
             }}>
               <label>Metric name<input required minLength={2} maxLength={63} pattern="[a-z][a-z0-9_]+" value={form.name} onChange={(event) => setForm({ ...form, name: event.currentTarget.value })} /></label>
               <label>Display label<input required value={form.label} onChange={(event) => setForm({ ...form, label: event.currentTarget.value })} /></label>
-              <label>Source metric<select required value={form.source_metric} onChange={(event) => setForm({ ...form, source_metric: event.currentTarget.value })}><option value="">Select a metric</option>{sources.map((source) => <option key={source.name} value={source.name}>{source.label}</option>)}</select></label>
-              <label>Aggregation<select value={form.aggregation} onChange={(event) => setForm({ ...form, aggregation: event.currentTarget.value as MetricDraftInput["aggregation"] })}><option value="sum">Sum</option><option value="avg">Average</option></select></label>
+              <label>Aggregation<select value={form.aggregation} onChange={(event) => {
+                const aggregation = event.currentTarget.value as MetricDraftInput["aggregation"];
+                setForm({ ...form, aggregation, source_metric: "", denominator_metric: undefined });
+              }}><option value="sum">Sum</option><option value="avg">Average</option><option value="ratio">Ratio of existing metrics</option></select></label>
+              <label>{form.aggregation === "ratio" ? "Numerator metric" : "Source metric"}<select required value={form.source_metric} onChange={(event) => setForm({ ...form, source_metric: event.currentTarget.value })}><option value="">Select a metric</option>{sources.map((source) => <option key={source.name} value={source.name}>{source.label}</option>)}</select></label>
+              {form.aggregation === "ratio" && <label>Denominator metric<select required value={form.denominator_metric ?? ""} onChange={(event) => setForm({ ...form, denominator_metric: event.currentTarget.value || undefined })}><option value="">Select a metric</option>{sources.map((source) => <option key={source.name} value={source.name}>{source.label}</option>)}</select></label>}
               <label>Owner<input required value={form.owner} onChange={(event) => setForm({ ...form, owner: event.currentTarget.value })} /></label>
               <label>Stakeholder summary<input required value={form.stakeholder_summary} onChange={(event) => setForm({ ...form, stakeholder_summary: event.currentTarget.value })} /></label>
               <label className="phase4-wide">Analyst guidance<textarea required value={form.analyst_guidance} onChange={(event) => setForm({ ...form, analyst_guidance: event.currentTarget.value })} /></label>
@@ -334,7 +382,7 @@ export function Phase4Panel({ intent, onClose }: Phase4PanelProps) {
                 <button className="primary-button" disabled={createDraft.isPending} type="submit">{createDraft.isPending ? "Creating…" : "Create draft"}</button>
                 <button disabled={!selectedDraftId || preview.isPending} onClick={() => preview.mutate()} type="button">Preview</button>
                 <button disabled={!selectedDraftId || yamlExport.isPending} onClick={() => yamlExport.mutate()} type="button">Download YAML</button>
-                <button disabled={!selectedDraftId || propose.isPending} onClick={() => propose.mutate()} type="button">Propose GitHub PR</button>
+                <button disabled={!selectedDraft || propose.isPending} onClick={() => propose.mutate()} type="button">Propose GitHub PR</button>
               </div>
             </form>
             {previewVisible && preview.data && (
@@ -353,16 +401,29 @@ export function Phase4Panel({ intent, onClose }: Phase4PanelProps) {
             {propose.data && (
               <p className="success-text" role="status">
                 {propose.data.status === "pending_approval"
-                  ? `Proposal approval requested (${propose.data.approval_id}).`
+                  ? `Approval requested (${propose.data.approval_id}). After independent approval, select Propose GitHub PR again.`
                   : propose.data.pull_request_url
                     ? <>Pull request created: <a href={propose.data.pull_request_url} rel="noreferrer" target="_blank">{propose.data.pull_request_url}</a></>
                     : `Proposal status: ${propose.data.status}.`}
               </p>
             )}
             <div className="phase4-actions phase4-snapshot">
-              <button disabled={freeze.isPending} onClick={() => freeze.mutate()} type="button">
+              <label>
+                Snapshot as-of date
+                <input
+                  type="date"
+                  value={snapshotDate}
+                  onChange={(event) => setSnapshotDate(event.currentTarget.value)}
+                />
+              </label>
+              <button
+                disabled={freeze.isPending || !snapshotDate || intent.limit > 2000}
+                onClick={() => freeze.mutate()}
+                type="button"
+              >
                 {freeze.isPending ? "Submitting…" : "Request frozen result approval"}
               </button>
+              {intent.limit > 2000 && <span>Reduce the selected query limit to 2,000 or fewer rows before freezing.</span>}
               {freeze.data && <span className="success-text">Snapshot request {freeze.data.approval_id} submitted for checker review.</span>}
             </div>
           </div>
@@ -411,11 +472,40 @@ export function Phase4Panel({ intent, onClose }: Phase4PanelProps) {
               ))}
               {approvals.data?.length === 0 && <p className="muted">No approval requests are available.</p>}
             </div>
+            <h3>Semantic releases</h3>
+            <p className="muted">A merged pull request is not active until the protected activation succeeds.</p>
+            <div className="phase4-list">
+              {releases.data?.map((release) => (
+                <article className="phase4-card" key={release.draft_id}>
+                  <div><strong>{release.candidate_version}</strong><span>{release.activated_at ? "Active" : release.approval_status}</span></div>
+                  {release.provider_url && <a href={release.provider_url} rel="noreferrer" target="_blank">View pull request</a>}
+                  <p className="muted">Check: {release.checked_head ?? "not verified"} · Maker: {release.maker_user_id}</p>
+                  <div className="phase4-actions">
+                    <button onClick={() => setSelectedReleaseId(release.draft_id)} type="button">Review exact files</button>
+                    <button
+                      disabled={activate.isPending || Boolean(release.activated_at) || !release.checked_head || release.approval_status !== "approved"}
+                      onClick={() => activate.mutate(release.draft_id)}
+                      type="button"
+                    >Activate release</button>
+                  </div>
+                </article>
+              ))}
+              {releases.data?.length === 0 && <p className="muted">No semantic releases are available.</p>}
+            </div>
+            {releaseFiles.data && (
+              <div className="phase4-result">
+                <h3>Approved artifact · {releaseFiles.data.candidate_version}</h3>
+                {Object.entries(releaseFiles.data.files).map(([name, content]) => (
+                  <section key={name}><h4>{name}</h4><pre>{content}</pre></section>
+                ))}
+              </div>
+            )}
           </div>
         )}
         {tab === "reconciliation" && (
           <div aria-labelledby="phase4-tab-reconciliation" id="phase4-tabpanel" role="tabpanel">
             <h3>Compare with a legacy report</h3>
+            <p className="muted">Compares the first selected metric as one aggregate, without dimensions.</p>
             <form className="phase4-actions" onSubmit={(event) => {
               event.preventDefault();
               const value = new FormData(event.currentTarget).get("legacy-value");
@@ -455,12 +545,45 @@ export function Phase4Panel({ intent, onClose }: Phase4PanelProps) {
                 {csv.isPending ? "Preparing export…" : "Export CSV"}
               </button>
             </div>
+            <div className="phase4-actions">
+              <button
+                disabled={spreadsheet.isPending || intent.limit > 5000}
+                onClick={() => spreadsheet.mutate()}
+                type="button"
+              >
+                Generate spreadsheet refresh code
+              </button>
+              {intent.limit > 5000 && <span>Reduce the selected query limit to 5,000 or fewer rows.</span>}
+              {refreshCode && (
+                <label>
+                  One-use refresh code
+                  <input readOnly value={refreshCode.code} onFocus={(event) => event.currentTarget.select()} />
+                </label>
+              )}
+            </div>
+            <p className="muted">Use the code once within 60 seconds; do not save it in a workbook or script.</p>
+            {capabilities.data?.can_run_security_canary && (
+              <button disabled={canary.isPending} onClick={() => canary.mutate()} type="button">
+                {canary.isPending ? "Running security canary…" : "Run synthetic security canary"}
+              </button>
+            )}
+            {canary.data && <p className="success-text" role="status">Security canary {canary.data.status}.</p>}
             {health.data?.alerts.map((alert) => <p className="phase4-alert" key={alert} role="status">{alert}</p>)}
             {(["system", "governance", "adoption"] as const).map((group) => (
               <section className="phase4-health-group" key={group}>
                 <h3>{group}</h3>
                 <dl>{Object.entries(health.data?.[group] ?? {}).map(([name, metric]) => (
-                  <div key={name}>                  <dt>{name.replaceAll("_", " ")}</dt><dd className={`phase4-status ${metric.state ?? "unknown"}`}>{metric.value === null ? "Unknown" : `${name.includes("ratio") || name.includes("rate") || name.includes("efficiency") ? (metric.value * 100).toFixed(1) : metric.value}${name.includes("ratio") || name.includes("rate") || name.includes("efficiency") ? "%" : name.endsWith("_ms") ? " ms" : ""}`}</dd></div>
+                  <div key={name}>
+                    <dt>{name.replaceAll("_", " ")}</dt>
+                    <dd className={`phase4-status ${metric.state ?? "unknown"}`}>
+                      {metric.value === null ? "Unknown" : metric.unit === "ratio"
+                        ? `${(metric.value * 100).toFixed(1)}%`
+                        : `${metric.value}${metric.unit === "ms" || name.endsWith("_ms") ? " ms" : ""}`}
+                      {metric.value !== null && metric.state === "breached" && " · Breached"}
+                      {metric.value !== null && metric.state === "measured" && " · Measured"}
+                    </dd>
+                    {metric.source && <small>{metric.source}{metric.denominator !== undefined ? ` · ${metric.numerator}/${metric.denominator}` : ""}{metric.sample_size !== undefined ? ` · ${metric.sample_size} sessions` : ""}{metric.unclosed_sessions ? ` · ${metric.unclosed_sessions} unclosed sessions excluded` : ""}{metric.missing_inventories ? ` · ${metric.missing_inventories} missing inventories` : ""}</small>}
+                  </div>
                 ))}</dl>
               </section>
             ))}

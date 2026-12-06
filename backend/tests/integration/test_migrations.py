@@ -124,26 +124,26 @@ async def test_phase4_upgrade_preserves_existing_rows_and_freezes_snapshots(
             text(
                 "INSERT INTO approval_requests "
                 "(id, tenant_id, maker_user_id, status, payload) "
-                "VALUES (:id, 'acme_corp', 'maker', 'approved', '{\"legacy\":true}')"
+                "VALUES (:id, 'acme_corp', 'maker', 'approved', CAST(:payload AS JSONB))"
             ),
-            {"id": approval_id},
+            {"id": approval_id, "payload": '{"legacy":true}'},
         )
         await connection.execute(
             text(
                 "INSERT INTO frozen_snapshots "
                 "(id, tenant_id, model_name, as_of_date, semantic_version, payload, created_by) "
                 "VALUES (:id, 'acme_corp', 'orders', '2025-01-01', 'old-version', "
-                "'{\"rows\":1}', 'maker')"
+                "CAST(:payload AS JSONB), 'maker')"
             ),
-            {"id": snapshot_id},
+            {"id": snapshot_id, "payload": '{"rows":1}'},
         )
         await connection.execute(
             text(
                 "INSERT INTO reconciliation_runs "
                 "(id, tenant_id, model_name, status, result) "
-                "VALUES (:id, 'acme_corp', 'orders', 'matched', '{\"legacy\":true}')"
+                "VALUES (:id, 'acme_corp', 'orders', 'matched', CAST(:result AS JSONB))"
             ),
-            {"id": reconciliation_id},
+            {"id": reconciliation_id, "result": '{"legacy":true}'},
         )
         await connection.run_sync(apply_migrations, ("0002_phase2_query_metadata.py",))
         await connection.run_sync(apply_migrations, ("0003_phase4_governance.py",))
@@ -172,6 +172,16 @@ async def test_phase4_upgrade_preserves_existing_rows_and_freezes_snapshots(
             )
         ).one()
         assert tuple(snapshot) == ({"rows": 1}, "old-version", None)
+        await connection.run_sync(apply_migrations, ("0004_tenant_semantics.py",))
+        bundle = (
+            await connection.execute(
+                text(
+                    "SELECT relative_path, semantic_version, approval_id "
+                    "FROM tenant_semantic_bundles WHERE tenant_id='acme_corp'"
+                )
+            )
+        ).one()
+        assert tuple(bundle) == (".", None, None)
 
         async with connection.begin_nested() as savepoint:
             with pytest.raises(DBAPIError, match="frozen snapshots are immutable"):

@@ -1,6 +1,5 @@
 import hashlib
 import re
-import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -9,10 +8,23 @@ import yaml
 from app.core.errors import ModelValidationError
 
 
+def semantic_version_for_files(files: dict[str, bytes]) -> str:
+    digest = hashlib.sha256()
+    for name, content in sorted(files.items()):
+        digest.update(name.encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(len(content).to_bytes(8, "big"))
+        digest.update(content)
+    return f"sha256:{digest.hexdigest()}"
+
+
 class SemanticLoader:
     def __init__(self, semantic_dir: str | Path) -> None:
         self.root = Path(semantic_dir).resolve()
         self.models: dict[str, dict[str, Any]] = {}
+        self.documents: dict[str, dict[str, Any]] = {}
+        self.model_paths: dict[str, str] = {}
+        self.source_files: dict[str, bytes] = {}
         self.glossary: dict[str, Any] = {}
         self.semantic_version = ""
 
@@ -23,6 +35,9 @@ class SemanticLoader:
         model_files = sorted(model_dir.glob("*.yaml"))
         if not model_files:
             raise ModelValidationError(f"no semantic model YAML files found in {model_dir}")
+        self.source_files = {}
+        self.documents = {}
+        self.model_paths = {}
         loaded: dict[str, dict[str, Any]] = {}
         for path in model_files:
             content = self._read_yaml(path)
@@ -43,6 +58,8 @@ class SemanticLoader:
                 "joins": model_config.get("joins", []),
             }
             loaded[name] = normalized
+            self.documents[name] = content
+            self.model_paths[name] = path.relative_to(self.root).as_posix()
         glossary_path = self.root / "glossary.yaml"
         self.glossary = self._read_yaml(glossary_path)
         if not isinstance(self.glossary.get("terms"), list):
@@ -86,11 +103,20 @@ class SemanticLoader:
         self.semantic_version = self._semantic_sha()
         return self
 
-    @staticmethod
-    def _read_yaml(path: Path) -> dict[str, Any]:
+    def _read_source(self, path: Path) -> bytes:
+        if not path.resolve().is_relative_to(self.root):
+            raise ModelValidationError(f"semantic file is outside the bundle: {path}")
         try:
-            document = yaml.safe_load(path.read_text(encoding="utf-8"))
-        except (OSError, yaml.YAMLError) as exc:
+            content = path.read_bytes()
+        except OSError as exc:
+            raise ModelValidationError(f"cannot load semantic file {path}: {exc}") from exc
+        self.source_files[path.relative_to(self.root).as_posix()] = content
+        return content
+
+    def _read_yaml(self, path: Path) -> dict[str, Any]:
+        try:
+            document = yaml.safe_load(self._read_source(path).decode("utf-8"))
+        except (UnicodeDecodeError, yaml.YAMLError) as exc:
             raise ModelValidationError(f"cannot load semantic YAML {path}: {exc}") from exc
         if not isinstance(document, dict):
             raise ModelValidationError(f"{path}: YAML root must be a mapping")
@@ -193,28 +219,10 @@ class SemanticLoader:
                         )
 
     def _semantic_sha(self) -> str:
-        files = [
-            path
-            for path in (
-                self.root / "project.yaml",
-                self.root / "glossary.yaml",
-                *sorted((self.root / "models").glob("*.yaml")),
-            )
-            if path.is_file()
-        ]
-        content = b"\n".join(path.read_bytes() for path in files)
-        try:
-            head = subprocess.run(
-                ["git", "-C", str(self.root.parent), "rev-parse", "--short=12", "HEAD"],
-                check=True,
-                capture_output=True,
-                text=True,
-                timeout=2,
-            ).stdout.strip()
-        except (OSError, subprocess.SubprocessError):
-            head = ""
-        content_sha = hashlib.sha256(content).hexdigest()[:12]
-        return f"git:{head}+{content_sha}" if head else f"sha256:{content_sha}"
+        project = self.root / "project.yaml"
+        if project.is_file():
+            self._read_source(project)
+        return semantic_version_for_files(self.source_files)
 
     def get_model(self, name: str) -> dict[str, Any]:
         try:

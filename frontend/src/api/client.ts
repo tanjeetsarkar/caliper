@@ -52,7 +52,8 @@ export interface MetricDraftInput {
   name: string;
   label: string;
   source_metric: string;
-  aggregation: "sum" | "avg";
+  aggregation: "sum" | "avg" | "ratio";
+  denominator_metric?: string;
   owner: string;
   stakeholder_summary: string;
   analyst_guidance: string;
@@ -65,6 +66,7 @@ export interface MetricDraftRecord {
   name: string;
   status: string;
   definition: Record<string, unknown>;
+  provider_key?: string | null;
 }
 
 export interface ApprovalRecord {
@@ -76,6 +78,20 @@ export interface ApprovalRecord {
   status: string;
   diff_summary_json: Record<string, unknown>;
   decision_notes: string | null;
+}
+
+export interface SemanticReleaseRecord {
+  draft_id: string;
+  approval_id: string;
+  base_version: string;
+  candidate_version: string;
+  provider_url: string | null;
+  pull_number: number | null;
+  checked_head: string | null;
+  merge_commit: string | null;
+  activated_at: string | null;
+  approval_status: string;
+  maker_user_id: string;
 }
 
 export interface FrozenSnapshotRecord {
@@ -111,6 +127,13 @@ export interface SloMetric {
   state?: "measured" | "unknown" | "breached";
   target_window_days?: number;
   window_business_days?: number;
+  unit?: "ratio" | "ms";
+  numerator?: number;
+  denominator?: number;
+  sample_size?: number;
+  missing_inventories?: number;
+  unclosed_sessions?: number;
+  source?: string;
 }
 
 export interface SloHealth {
@@ -356,12 +379,40 @@ export function decideApproval(
   });
 }
 
+export function fetchSemanticReleases(signal?: AbortSignal): Promise<SemanticReleaseRecord[]> {
+  return request("/api/v1/semantic-releases", { signal });
+}
+
+export function fetchSemanticReleaseFiles(
+  draftId: string,
+  signal?: AbortSignal,
+): Promise<{ candidate_version: string; files: Record<string, string> }> {
+  return request(`/api/v1/semantic-releases/${encodeURIComponent(draftId)}/files`, { signal });
+}
+
+export function activateSemanticRelease(
+  draftId: string,
+): Promise<{ status: string; semantic_version: string }> {
+  return request(`/api/v1/semantic-releases/${encodeURIComponent(draftId)}/activate`, {
+    method: "POST",
+  });
+}
+
 export function createFrozenSnapshot(
   intent: QueryIntent,
 ): Promise<{ approval_id: string; status: string }> {
   return request("/api/v1/snapshots", {
     method: "POST",
     body: JSON.stringify({ intent }),
+  });
+}
+
+export function createSpreadsheetRefreshCode(
+  intent: QueryIntent,
+): Promise<{ code: string; expires_at: string }> {
+  return request("/api/v1/spreadsheets/refresh-code", {
+    method: "POST",
+    body: JSON.stringify(intent),
   });
 }
 
@@ -418,14 +469,22 @@ export function fetchSloHealth(signal?: AbortSignal): Promise<SloHealth> {
   return request<SloHealth>("/api/v1/slo", { signal });
 }
 
-export function recordProductEvent(payload: {
-  event_type: "dashboard_view" | "insight" | "spinner_abandonment";
-  model_name?: string;
-  duration_ms?: number;
-}): Promise<{ status: string }> {
+export function runSecurityCanary(): Promise<{
+  status: string;
+  semantic_version: string;
+  checks: Record<string, boolean>;
+}> {
+  return request("/api/v1/slo/security-canary", { method: "POST" });
+}
+
+export function recordProductEvent(
+  payload: components["schemas"]["ProductEvent"],
+  keepalive = false,
+): Promise<{ status: string }> {
   return request("/api/v1/events", {
     method: "POST",
     body: JSON.stringify(payload),
+    keepalive,
   });
 }
 

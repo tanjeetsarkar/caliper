@@ -15,12 +15,15 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from fastapi import FastAPI
 from httpx import AsyncClient
+from pydantic import SecretStr
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.adapters.duckdb_adapter import DuckDBAdapter
+from app.api.spreadsheet_cors import SpreadsheetRefreshCors
 from app.api.v1.phase4 import router as phase4_router
 from app.api.v1.query import router as query_router
+from app.api.v1.releases import router as releases_router
 from app.gateway.auth import JWTAuthProvider
 from app.router.executor import QueryExecutor
 from app.router.job_queue import PostgresJobQueue
@@ -34,6 +37,10 @@ def _upgrade_schema(
         "0001_phase0_metadata.py",
         "0002_phase2_query_metadata.py",
         "0003_phase4_governance.py",
+        "0004_tenant_semantics.py",
+        "0005_spreadsheet_codes.py",
+        "0006_semantic_releases.py",
+        "0007_observability.py",
     ),
 ) -> None:
     versions = Path(__file__).resolve().parents[2] / "alembic" / "versions"
@@ -93,13 +100,14 @@ def authorization():
         roles=None,
         scopes=None,
         expires_in=300,
+        allowed_org_units=None,
     ):
         token = jwt.encode(
             {
                 "sub": subject,
                 "tenant_id": tenant,
                 "roles": roles or ["executive"],
-                "rls_attributes": {"allowed_org_units": []},
+                "rls_attributes": {"allowed_org_units": allowed_org_units or []},
                 "scopes": scopes or ["query:execute", "catalog:read", "dashboard:read"],
                 "iat": datetime.now(UTC),
                 "exp": datetime.now(UTC) + timedelta(seconds=expires_in),
@@ -115,15 +123,20 @@ def authorization():
 @pytest_asyncio.fixture
 async def query_app(metadata_engine, semantic_loader, seeded_database):
     app = FastAPI()
+    app.add_middleware(SpreadsheetRefreshCors)
     app.state.metadata_engine = metadata_engine
     app.state.auth = JWTAuthProvider(TEST_SECRET)
     app.state.semantic = semantic_loader
     app.state.settings = SimpleNamespace(
+        environment="local",
+        jwt_secret=SecretStr(TEST_SECRET),
         github_repository=None,
         github_token=None,
         github_webhook_secret=None,
         github_base_branch="main",
-        github_drafts_path="semantic_models/drafts",
+        github_semantic_root="semantic_models",
+        github_governance_token=None,
+        github_check_app_id=None,
     )
     adapter = DuckDBAdapter(seeded_database)
     app.state.query_executor = QueryExecutor(
@@ -132,6 +145,7 @@ async def query_app(metadata_engine, semantic_loader, seeded_database):
     app.state.job_queue = PostgresJobQueue(metadata_engine, semantic_loader.semantic_version)
     app.include_router(query_router)
     app.include_router(phase4_router)
+    app.include_router(releases_router)
     try:
         yield app
     finally:

@@ -5,9 +5,10 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import duckdb
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.utils import get_openapi
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
@@ -16,18 +17,22 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from app.adapters.chaos_wrapper import ChaosWarehouseAdapter
 from app.adapters.duckdb_adapter import DuckDBAdapter
 from app.api.mcp_server import create_mcp_app
+from app.api.spreadsheet_cors import SpreadsheetRefreshCors
 from app.api.v1.auth import router as auth_router
 from app.api.v1.catalog import router as catalog_router
 from app.api.v1.dashboards import router as dashboards_router
 from app.api.v1.phase4 import router as phase4_router
 from app.api.v1.query import router as query_router
+from app.api.v1.releases import router as releases_router
 from app.config import get_settings
 from app.core.contracts import GlossaryTerm, QueryIntent, QueryResult, SecurityContext
+from app.core.errors import SemanticBundleUnavailable
 from app.core.protocols import WarehouseAdapter
 from app.gateway.auth import JWTAuthProvider
 from app.router.executor import QueryExecutor
 from app.router.job_queue import PostgresJobQueue, run_worker
 from app.semantic.loader import SemanticLoader
+from app.semantic.registry import TenantSemanticRegistry
 
 settings = get_settings()
 logger = logging.getLogger(__name__)
@@ -47,13 +52,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         query_warehouse = ChaosWarehouseAdapter(
             query_warehouse, settings.chaos_latency_ms, settings.environment
         )
-    app.state.query_executor = QueryExecutor(
-        semantic,
-        query_warehouse,
-        app.state.metadata_engine,
-        duckdb_path,
-    )
-    app.state.job_queue = PostgresJobQueue(app.state.metadata_engine, semantic.semantic_version)
     async with app.state.metadata_engine.begin() as connection:
         await connection.execute(
             text(
@@ -64,6 +62,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 """
             )
         )
+    registry = TenantSemanticRegistry(semantic, app.state.metadata_engine)
+    await registry.bootstrap()
+    app.state.query_executor = QueryExecutor(
+        registry,
+        query_warehouse,
+        app.state.metadata_engine,
+        duckdb_path,
+    )
+    app.state.job_queue = PostgresJobQueue(app.state.metadata_engine)
     await app.state.job_queue.recover()
     worker = asyncio.create_task(run_worker(app.state.job_queue, app.state.query_executor))
     worker.add_done_callback(_report_worker_exit)
@@ -115,16 +122,26 @@ app.add_middleware(
     allow_origins=["http://localhost:5173"],
     allow_credentials=False,
     allow_methods=["GET", "POST", "PUT", "DELETE"],
-    allow_headers=["Authorization", "Content-Type", "X-Trace-ID"],
+    allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "X-Trace-ID"],
     expose_headers=["X-Trace-ID"],
 )
+app.add_middleware(SpreadsheetRefreshCors)
 app.include_router(auth_router)
 app.include_router(catalog_router)
 app.include_router(query_router)
 app.include_router(dashboards_router)
 app.include_router(phase4_router)
+app.include_router(releases_router)
 mcp_app = create_mcp_app(app)
 app.mount("/mcp", mcp_app)
+
+
+@app.exception_handler(SemanticBundleUnavailable)
+async def semantic_bundle_unavailable(
+    request: Request, exc: SemanticBundleUnavailable
+) -> JSONResponse:
+    logger.warning("Tenant semantic bundle unavailable: %s", exc)
+    return JSONResponse(status_code=503, content={"detail": "Tenant semantic bundle unavailable"})
 
 
 @app.get("/healthz")

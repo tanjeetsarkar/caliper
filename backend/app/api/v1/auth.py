@@ -20,6 +20,7 @@ class LocalTokenRequest(BaseModel):
 class SessionCapabilities(BaseModel):
     can_create_dashboard: bool
     can_add_annotation: bool
+    can_run_security_canary: bool = False
 
 
 _PERSONAS: dict[str, dict[str, object]] = {
@@ -38,6 +39,7 @@ _PERSONAS: dict[str, dict[str, object]] = {
             "metric_draft:read",
             "metric_draft:preview",
             "csv:export",
+            "spreadsheet:refresh",
             "snapshot:create",
             "snapshot:read",
             "reconciliation:write",
@@ -61,6 +63,7 @@ _PERSONAS: dict[str, dict[str, object]] = {
             "metric_draft:read",
             "metric_draft:preview",
             "csv:export",
+            "spreadsheet:refresh",
             "snapshot:create",
             "snapshot:read",
             "reconciliation:write",
@@ -84,6 +87,7 @@ _PERSONAS: dict[str, dict[str, object]] = {
             "metric_draft:read",
             "metric_draft:preview",
             "csv:export",
+            "spreadsheet:refresh",
             "snapshot:create",
             "snapshot:read",
             "reconciliation:write",
@@ -95,7 +99,7 @@ _PERSONAS: dict[str, dict[str, object]] = {
     "acme_compliance": {
         "tenant_id": "acme_corp",
         "sub": "local_acme_compliance",
-        "roles": ["compliance_checker"],
+        "roles": ["compliance_checker", "semantic_steward"],
         "allowed_org_units": [],
         "scopes": [
             "query:execute",
@@ -104,11 +108,14 @@ _PERSONAS: dict[str, dict[str, object]] = {
             "metric_draft:read",
             "approval:read",
             "approval:decide",
+            "semantic:activate",
+            "slo:canary",
             "snapshot:read",
             "reconciliation:read",
             "reconciliation:decide",
             "slo:read",
             "csv:export",
+            "spreadsheet:refresh",
             "mcp:connect",
             "pii:unmask",
         ],
@@ -123,6 +130,9 @@ async def session_capabilities(
     return SessionCapabilities(
         can_create_dashboard="dashboard:write" in context.scopes,
         can_add_annotation="annotation:write" in context.scopes,
+        can_run_security_canary=(
+            "slo:canary" in context.scopes and "semantic_steward" in context.roles
+        ),
     )
 
 

@@ -10,8 +10,14 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from app.api.dependencies import require_scope, security_context_dependency
+from app.core.cancellation import CancellationObservation
 from app.core.contracts import QueryIntent, QueryJob, QueryResult, SecurityContext
-from app.core.errors import ModelValidationError, PolicyViolation, UnknownSemanticFieldError
+from app.core.errors import (
+    ModelValidationError,
+    PolicyViolation,
+    SemanticBundleUnavailable,
+    UnknownSemanticFieldError,
+)
 from app.router.executor import FreshnessUnavailableError, QueryExecutor
 from app.router.job_queue import PostgresJobQueue
 
@@ -39,10 +45,19 @@ async def execute_query(
         raise HTTPException(status_code=400, detail="Invalid X-Trace-ID")
     trace_id = supplied_trace or str(uuid.uuid4())
     response.headers["X-Trace-ID"] = trace_id
+    executor: QueryExecutor = request.app.state.query_executor
     if intent.execution_options.priority == "background":
         queue: PostgresJobQueue = request.app.state.job_queue
         try:
-            job_id = await queue.enqueue(intent, context, trace_id)
+            semantic = await executor.semantic_for_tenant(context.tenant_id)
+            job_id = await queue.enqueue(
+                intent, context, trace_id, semantic_version=semantic.semantic_version
+            )
+        except SemanticBundleUnavailable as exc:
+            raise HTTPException(
+                status_code=503,
+                detail={"message": "Tenant semantic bundle unavailable", "trace_id": trace_id},
+            ) from exc
         except IntegrityError as exc:
             raise HTTPException(
                 status_code=409,
@@ -66,9 +81,9 @@ async def execute_query(
             request_id=request_id,
             status="queued",
         )
-    executor: QueryExecutor = request.app.state.query_executor
+    cancellation = CancellationObservation()
     query_task: asyncio.Task[QueryResult] = asyncio.create_task(
-        executor.execute(intent, context, trace_id)
+        executor.execute(intent, context, trace_id, cancellation=cancellation)
     )
     stop_disconnect = asyncio.Event()
     disconnect_task = asyncio.create_task(_wait_for_disconnect(request, stop_disconnect))
@@ -80,7 +95,14 @@ async def execute_query(
             query_task.cancel()
             await asyncio.gather(query_task, return_exceptions=True)
             await _record_failure(
-                request, intent, context, trace_id, "cancelled", "Client disconnected", started
+                request,
+                intent,
+                context,
+                trace_id,
+                "cancelled",
+                "Client disconnected",
+                started,
+                warehouse_interrupted=cancellation.warehouse_interrupted,
             )
             raise HTTPException(status_code=499, detail="Client disconnected")
     finally:
@@ -100,7 +122,7 @@ async def execute_query(
             status_code=504,
             detail={"message": "Query timed out", "trace_id": trace_id},
         ) from exc
-    except FreshnessUnavailableError as exc:
+    except (FreshnessUnavailableError, SemanticBundleUnavailable) as exc:
         await _record_failure(request, intent, context, trace_id, "failed", str(exc), started)
         raise HTTPException(
             status_code=503, detail={"message": str(exc), "trace_id": trace_id}
@@ -137,6 +159,8 @@ async def _record_failure(
     status: str,
     message: str,
     started: float,
+    *,
+    warehouse_interrupted: bool = False,
 ) -> None:
     executor: QueryExecutor = request.app.state.query_executor
     try:
@@ -155,22 +179,45 @@ async def _record_failure(
                     text(
                         """
                         INSERT INTO product_events
-                            (id, tenant_id, subject_id, event_type, model_name, source_surface)
+                            (id, tenant_id, subject_id, event_type, model_name, source_surface,
+                             attributes)
                         VALUES
-                            (:aborted_id, :tenant, :subject, 'client_aborted', :model, :surface),
-                            (:cancelled_id, :tenant, :subject, 'warehouse_cancelled',
-                             :model, :surface)
+                            (:aborted_id, :tenant, :subject, 'client_aborted', :model, :surface,
+                             jsonb_build_object('measurement', 'warehouse_interrupt_v2',
+                                                'trace_id', CAST(:trace_id AS TEXT)))
                         """
                     ),
                     {
                         "aborted_id": uuid.uuid4(),
-                        "cancelled_id": uuid.uuid4(),
                         "tenant": context.tenant_id,
                         "subject": context.subject,
                         "model": intent.model,
                         "surface": intent.source_surface,
+                        "trace_id": trace_id,
                     },
                 )
+                if warehouse_interrupted:
+                    await connection.execute(
+                        text(
+                            """
+                            INSERT INTO product_events
+                                (id, tenant_id, subject_id, event_type, model_name, source_surface,
+                                 attributes)
+                            VALUES
+                                (:id, :tenant, :subject, 'warehouse_cancelled', :model, :surface,
+                                 jsonb_build_object('measurement', 'warehouse_interrupt_v2',
+                                                    'trace_id', CAST(:trace_id AS TEXT)))
+                            """
+                        ),
+                        {
+                            "id": uuid.uuid4(),
+                            "tenant": context.tenant_id,
+                            "subject": context.subject,
+                            "model": intent.model,
+                            "surface": intent.source_surface,
+                            "trace_id": trace_id,
+                        },
+                    )
         except SQLAlchemyError as exc:
             raise HTTPException(
                 status_code=503,

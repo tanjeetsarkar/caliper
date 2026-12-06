@@ -145,6 +145,19 @@ async def test_rapid_filter_disconnects_interrupt_started_database_queries(
                     "cancelled": attempts + 1,
                     "completed": 2,
                 }
+                telemetry = await connection.execute(
+                    text(
+                        "SELECT event_type, COUNT(*) AS count FROM product_events "
+                        "WHERE subject_id=:subject "
+                        "AND attributes->>'measurement'='warehouse_interrupt_v2' "
+                        "GROUP BY event_type"
+                    ),
+                    {"subject": subject},
+                )
+                assert {row.event_type: row.count for row in telemetry} == {
+                    "client_aborted": attempts + 1,
+                    "warehouse_cancelled": attempts,
+                }
             print(
                 f"Started and disconnected: {attempts}; actual database interruptions: "
                 f"{warehouse.interrupted}; efficiency: {warehouse.interrupted / attempts:.1%}."

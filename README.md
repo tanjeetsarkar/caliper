@@ -13,7 +13,7 @@ Requirements: Docker Compose, Python 3.12+, Node.js 22.12+, and GNU Make.
 3. Check `http://localhost:8000/healthz`; it reports PostgreSQL and DuckDB readiness, table counts, and semantic version.
 4. Open `http://localhost:5173`, select a local persona, and sign in. Use the region chart, cohort matrix, Explorer, glossary, and annotations to explore the governed results. Save view persists the current regional filter.
 
-The persona issuer is enabled only when the backend runs with `ENV=local`; its fixed, short-lived JWTs use the same tenant, role, and scope checks as other requests. The compliance persona is read-only. Dashboard and annotation controls use server-verified permissions: an eligible user receives an owned sandbox view when needed and can save only their own view. Sign out before switching identities.
+The persona issuer is enabled only when the backend runs with `ENV=local`; its fixed, short-lived JWTs use the same tenant, role, and scope checks as other requests. The compliance persona is read-only for dashboards but can perform authorized governance decisions. Dashboard and annotation controls use server-verified permissions: an eligible user receives an owned sandbox view when needed and can save only their own view. Sign out before switching identities.
 
 PostgreSQL and DuckDB use Docker-managed volumes and loopback-only published ports. Frontend source is mounted without hiding the dependencies installed in the image; rebuild with `make up` after changing its dependency lockfile. The previous `frontend_node_modules` volume, if present, is not used or deleted. `make down` preserves data. **`make seed` replaces the configured warehouse tables**; use it only when deliberately resetting a disposable warehouse.
 
@@ -31,15 +31,18 @@ The dashboard polls background queries found in shared links until a result or e
 
 The Stage 1 cache, single-flight coordination, and worker bulkhead are local to one API process. They are not distributed across replicas. Sandbox dashboards expire from the readable/writeable UI and API at their stored expiry but their rows are retained; existing dashboards with no expiry remain available.
 
-## Phase 4 governance (partial)
+## Phase 4 governance
 
-The Governance workspace provides owner-scoped metric drafts with sandbox previews and YAML export, GitHub pull-request proposals, maker-checker approval, immutable frozen query results, exact-value reconciliation, bounded CSV exports, adoption telemetry, and a bearer-authenticated MCP Streamable HTTP server. Background CSV exports use the existing PostgreSQL worker and are capped by the query contract; interactive CSV exports are limited to 5,000 rows. Frozen results preserve the exact bounded query result and its semantic, generation, and authorization context; they do not recreate historical warehouse state.
+The Governance workspace supports private bounded metric drafts, independent approval, protected GitHub proposals and explicit tenant-version activation, frozen results, exact reconciliation, bounded CSV and user-initiated Excel/Google Sheets refresh, adoption/SLO telemetry, and authenticated MCP tools. REST, MCP, exports, and spreadsheets share the tenant-pinned semantic and security path. Missing SLO evidence remains unknown.
 
-GitHub proposals require `GITHUB_TOKEN` and `GITHUB_REPOSITORY`; optional `GITHUB_BASE_BRANCH` and `GITHUB_DRAFTS_PATH` select the target branch and repository folder. Configure `GITHUB_WEBHOOK_SECRET` and a GitHub pull-request webhook pointed at `/api/v1/github/webhook` to record merged proposals. Keep these values in the deployment secret manager, not in source control. The MCP endpoint is mounted at `/mcp` and requires a valid bearer JWT with `mcp:connect`, plus the tool-specific catalog/query scopes.
+**Not launch-ready:** GitHub and spreadsheet host tests are simulated; a real protected repository, deployment, production identity integration, and real spreadsheet clients still require acceptance testing. The synthetic security canary does not certify production controls. The current staging process has a maintenance constraint; see [operations](docs/operations.md).
 
-The SLO view uses a rolling 30-day window unless noted. It reports completed-query p95 total latency (target 3 s), cache/rollup fast-path share (target 75%), successful warehouse cancellations divided by client-abort attempts (target 95%), fresh results among completed queries with freshness provenance (target 99%), and matched or reviewer-signed reconciliations divided by reconciliation runs (target 100%). Adoption metrics are median time from dashboard view to first region insight, CSV exports divided by dashboard views (alert above 15%), spinner-abandonment events divided by dashboard-tile query attempts (target 2%), and drafts merged within five business days divided by drafts mature for five business days. Semantic coverage, security-canary pass rate, and dead-tile ratio stay unknown until authoritative sources exist. Reconciliation compares the exact represented decimal values and does not apply a tolerance.
+## Guides
 
-This phase is **not launch-ready**. App-managed approvals do not prevent users with direct Git or deployment access from bypassing the application; enforce equivalent branch protection and deployment policy outside Caliper. Live Excel/Google Sheets connectors are deferred; CSV is the only spreadsheet-oriented export. Semantic coverage, security canary pass rate, and dead-tile ratio remain unknown until their authoritative sources are implemented. Verify the configured GitHub provider, external MCP identity and isolation, PostgreSQL integration tests, and target deployment policies before release.
+- [Product overview](docs/overview.md) and [local quickstart](docs/quickstart.md)
+- [How-to guide](docs/how-to.md), including governance and spreadsheet workflows
+- [Architecture](docs/architecture.md) and [operations / release readiness](docs/operations.md)
+- [Developer guide](development.md) and [implementation roadmap](docs/blueprints/04_end_to_end_implementation_roadmap.md)
 
 ## Developer and acceptance commands
 
@@ -58,4 +61,4 @@ For PostgreSQL-backed tests, set `CALIPER_TEST_DATABASE_URL` to an asyncpg SQLAl
 - `make sim-cancel` uses real HTTP disconnects and PostgreSQL `pg_sleep` to measure interruption of started queries, including a surviving shared waiter.
 - `make sim-slow` **recreates the running local backend** with `CHAOS_LATENCY_MS=2500` for visual QA; active requests and jobs may be interrupted. When finished, run `make sim-normal` to recreate the backend using the configured environment/`.env` value. Neither command deletes volumes or reseeds an existing warehouse.
 
-The semantic compiler accepts YAML-declared fields, binds query/context values, masks PII by default, applies tenant and organizational RLS, and compiles aggregate, period-comparison, dual-timeline, and locked-ratio queries. DuckDB-WASM, production rollup scheduling, distributed caching, and live spreadsheet connectors remain later-phase work.
+The semantic compiler accepts YAML-declared fields, binds query/context values, masks PII by default, applies tenant and organizational RLS, and compiles aggregate, period-comparison, dual-timeline, and locked-ratio queries. DuckDB-WASM, production rollup scheduling, distributed caching, and unattended spreadsheet refresh remain later-phase work.

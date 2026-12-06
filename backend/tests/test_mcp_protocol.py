@@ -18,6 +18,13 @@ _SECRET = "local-mcp-protocol-test-secret-that-is-long-enough"
 
 
 class _QueryExecutor:
+    def __init__(self, semantic):
+        self.semantic = semantic
+
+    async def semantic_for_tenant(self, tenant_id):
+        assert tenant_id == "acme_corp"
+        return self.semantic
+
     async def execute(self, intent, context):
         assert intent.source_surface == "mcp_agent"
         assert context.tenant_id == "acme_corp"
@@ -36,7 +43,7 @@ async def test_mcp_streamable_http_client_authenticates_and_calls_governed_tools
     parent = FastAPI()
     parent.state.auth = JWTAuthProvider(_SECRET)
     parent.state.semantic = semantic_loader
-    parent.state.query_executor = _QueryExecutor()
+    parent.state.query_executor = _QueryExecutor(semantic_loader)
     mcp_app = create_mcp_app(parent)
     parent.mount("/mcp", mcp_app)
 

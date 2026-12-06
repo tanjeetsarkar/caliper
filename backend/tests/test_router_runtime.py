@@ -11,6 +11,7 @@ from pydantic import ValidationError
 
 from app.adapters.duckdb_adapter import DuckDBAdapter, _DuckDBExecution
 from app.adapters.postgres_adapter import PostgresAdapter
+from app.core.cancellation import CancellationObservation, warehouse_cancellation
 from app.core.contracts import QueryIntent, SecurityContext
 from app.router.cache_key import build_cache_key
 from app.router.executor import FreshnessUnavailableError, QueryExecutor
@@ -329,6 +330,8 @@ def test_singleflight_interrupts_operation_after_all_waiters_leave() -> None:
         flight: SingleFlight[int] = SingleFlight()
         started = asyncio.Event()
         interrupted = asyncio.Event()
+        owner_observation = CancellationObservation()
+        other_observation = CancellationObservation()
 
         async def operation() -> int:
             started.set()
@@ -336,18 +339,25 @@ def test_singleflight_interrupts_operation_after_all_waiters_leave() -> None:
                 await asyncio.Event().wait()
             finally:
                 interrupted.set()
+                owner_observation.warehouse_interrupted = True
             return 1
 
-        first = asyncio.create_task(flight.run("shared", operation))
+        first = asyncio.create_task(
+            flight.run("shared", operation, cancellation=owner_observation)
+        )
         await started.wait()
-        second = asyncio.create_task(flight.run("shared", operation))
+        second = asyncio.create_task(
+            flight.run("shared", operation, cancellation=other_observation)
+        )
         await asyncio.sleep(0)
         first.cancel()
         await asyncio.gather(first, return_exceptions=True)
         assert not interrupted.is_set()
+        assert not owner_observation.warehouse_interrupted
         second.cancel()
         await asyncio.gather(second, return_exceptions=True)
         assert interrupted.is_set()
+        assert other_observation.warehouse_interrupted
 
     asyncio.run(run())
 
@@ -355,6 +365,8 @@ def test_singleflight_interrupts_operation_after_all_waiters_leave() -> None:
 def test_duckdb_adapter_interrupts_only_cancelled_execution(seeded_database) -> None:
     async def run() -> None:
         adapter = DuckDBAdapter(seeded_database, read_only=True)
+        observation = CancellationObservation()
+        token = warehouse_cancellation.set(observation)
         long_query = asyncio.create_task(
             adapter.execute_cancellable(
                 "SELECT SUM(SQRT(i)) FROM range(1000000000) AS values(i)", {}
@@ -364,6 +376,8 @@ def test_duckdb_adapter_interrupts_only_cancelled_execution(seeded_database) -> 
         long_query.cancel()
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(long_query, timeout=5)
+        warehouse_cancellation.reset(token)
+        assert observation.warehouse_interrupted
         rows = await adapter.execute_cancellable("SELECT 42 AS value", {})
         assert rows == [{"value": 42}]
         adapter.close()
@@ -407,6 +421,57 @@ def test_duckdb_cancellation_before_execution_skips_query(seeded_database) -> No
     handle.cancel()
     with pytest.raises(InterruptedError, match="cancelled"):
         handle.execute("SELECT 1", {})
+
+
+def test_postgres_cancellation_cleans_up_if_control_connection_fails(monkeypatch, caplog) -> None:
+    import asyncpg
+
+    async def run() -> None:
+        started = asyncio.Event()
+        stopped = asyncio.Event()
+
+        class Connection:
+            async def fetchval(self, sql):
+                return 42
+
+            async def fetch(self, sql, *values):
+                started.set()
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    stopped.set()
+
+        class Acquisition:
+            async def __aenter__(self):
+                return Connection()
+
+            async def __aexit__(self, *args):
+                return None
+
+        class Pool:
+            def acquire(self):
+                return Acquisition()
+
+        async def fail_connect(*args, **kwargs):
+            raise OSError("control connection unavailable")
+
+        monkeypatch.setattr(asyncpg, "connect", fail_connect)
+        observation = CancellationObservation()
+        token = warehouse_cancellation.set(observation)
+        try:
+            adapter = PostgresAdapter("postgresql://test", Pool())
+            task = asyncio.create_task(adapter.execute_cancellable("SELECT 1", {}))
+            await started.wait()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, 2)
+            assert stopped.is_set()
+            assert not observation.warehouse_interrupted
+            assert "control connection failed (OSError)" in caplog.text
+        finally:
+            warehouse_cancellation.reset(token)
+
+    asyncio.run(run())
 
 
 def test_lru_cache_expires_and_evicts_oldest_entry() -> None:

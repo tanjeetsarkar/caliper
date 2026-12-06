@@ -41,10 +41,12 @@ def test_local_persona_endpoint_is_disabled_outside_local(monkeypatch) -> None:
 
 
 @pytest.mark.parametrize(
-    ("persona", "can_write"),
-    [("acme_executive", True), ("acme_compliance", False)],
+    ("persona", "can_write", "can_run_canary"),
+    [("acme_executive", True, False), ("acme_compliance", False, True)],
 )
-def test_session_capabilities_reflect_verified_token_scopes(persona, can_write) -> None:
+def test_session_capabilities_reflect_verified_token_scopes(
+    persona, can_write, can_run_canary
+) -> None:
     client = TestClient(app)
     token = client.post("/api/v1/auth/local-token", json={"persona": persona}).json()[
         "access_token"
@@ -54,4 +56,5 @@ def test_session_capabilities_reflect_verified_token_scopes(persona, can_write) 
     assert response.json() == {
         "can_create_dashboard": can_write,
         "can_add_annotation": can_write,
+        "can_run_security_canary": can_run_canary,
     }

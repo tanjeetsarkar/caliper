@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import {
   createDashboard,
@@ -109,6 +109,26 @@ const cohortIntent: QueryIntent = {
   limit: 2000,
 };
 
+const TILE_INVENTORY = [
+  { id: "revenue-kpi", model: "orders", metrics: ["revenue"] },
+  { id: "orders-kpi", model: "orders", metrics: ["order_count"] },
+  { id: "active-volume-kpi", model: "cohort_performance", metrics: ["active_volume"] },
+  { id: "revenue-by-region", model: "orders", metrics: ["revenue"] },
+  { id: "cohort-matrix", model: "cohort_performance", metrics: ["cohort_loss_or_churn_rate", "active_volume"] },
+];
+
+interface DashboardSession {
+  id: string;
+  dashboardId: string;
+  opened: boolean;
+  closed: boolean;
+  startedAt: number;
+  insight: { kind: InsightKind; durationMs: number } | null;
+  insightSent: boolean;
+}
+
+type InsightKind = "dwell" | "drilldown" | "annotation";
+
 export function DashboardView() {
   const queryClient = useQueryClient();
   const [authenticated, setAuthenticated] = useState(() => Boolean(getAccessToken()));
@@ -118,13 +138,15 @@ export function DashboardView() {
   const [explorerOpen, setExplorerOpen] = useState(false);
   const [governanceOpen, setGovernanceOpen] = useState(false);
   const [telemetryError, setTelemetryError] = useState<string | null>(null);
+  const [dashboardSession, setDashboardSession] = useState<string | null>(null);
+  const [sessionEpoch, setSessionEpoch] = useState(0);
   const [glossaryRequest, setGlossaryRequest] = useState<{ term: string } | null>(null);
   const [target, setTarget] = useState<Record<string, unknown>>({ metric: "revenue" });
   const initializedDashboard = useRef(false);
   const restoredDashboard = useRef<string | null>(null);
   const trackedDashboard = useRef<string | null>(null);
-  const firstInsightDashboard = useRef<string | null>(null);
-  const dashboardViewedAt = useRef<number | null>(null);
+  const sessionRef = useRef<DashboardSession | null>(null);
+  const spinnerActive = useRef(false);
   const sharedLink = useRef(new URLSearchParams(window.location.search).has("intent"));
   const localPersonaEnabled = import.meta.env.VITE_LOCAL_DEMO === "true";
 
@@ -147,6 +169,8 @@ export function DashboardView() {
   const revenueTrend = useQueryIntent(revenueTrendIntent, authenticated, false);
   const activityTrend = useQueryIntent(activityTrendIntent, authenticated, false);
   const cohort = useQueryIntent(cohortIntent, authenticated, false);
+  spinnerActive.current = [summary, regional, activity, cohort]
+    .some((query) => query.isFetching);
   const retryCohort = useCallback(() => void cohort.refetch(), [cohort.refetch]);
   const openGlossary = useCallback((term: string) => {
     setExplorerOpen(false);
@@ -174,6 +198,7 @@ export function DashboardView() {
       layout: ["kpi", "revenue-by-region", "cohort-matrix", "explorer"],
       default_model: "orders",
       filters: [],
+      tiles: TILE_INVENTORY,
     }),
     [],
   );
@@ -198,16 +223,134 @@ export function DashboardView() {
   const activeDashboard = dashboards.data?.find((dashboard) => dashboard.can_edit)
     ?? dashboards.data?.[0];
   const dashboardId = activeDashboard?.id;
+  const reportInsight = useCallback((kind: InsightKind) => {
+    const session = sessionRef.current;
+    if (!session || session.closed || session.insightSent) return;
+    if (!session.insight) {
+      const durationMs = Date.now() - session.startedAt;
+      if (durationMs < 0 || durationMs > 86_400_000) {
+        session.insightSent = true;
+        setTelemetryError("First-insight timing is outside the 24-hour measurement range.");
+        return;
+      }
+      session.insight = { kind, durationMs };
+    }
+    if (!session.opened) return;
+    session.insightSent = true;
+    recordProductEvent({
+      event_type: "insight",
+      model_name: regional.intent.model,
+      dashboard_id: session.dashboardId,
+      session_id: session.id,
+      insight_kind: session.insight.kind,
+      duration_ms: session.insight.durationMs,
+    }).catch((error: unknown) => {
+      session.insightSent = false;
+      if (sessionRef.current === session) {
+        setTelemetryError(
+          error instanceof Error ? error.message : "Could not record dashboard insight.",
+        );
+      }
+    });
+  }, [regional.intent.model]);
+  const closeSession = useCallback(() => {
+    const session = sessionRef.current;
+    if (!session || session.closed) return;
+    session.closed = true;
+    if (!session.opened) return;
+    recordProductEvent({
+      event_type: "session_closed",
+      dashboard_id: session.dashboardId,
+      session_id: session.id,
+      spinner_active: spinnerActive.current,
+    }, true).catch((error: unknown) => setTelemetryError(
+      error instanceof Error ? error.message : "Could not record dashboard session close.",
+    ));
+  }, []);
+  useEffect(() => {
+    const hide = () => closeSession();
+    const show = (event: PageTransitionEvent) => {
+      if (event.persisted && sessionRef.current?.closed) {
+        sessionRef.current = null;
+        trackedDashboard.current = null;
+        setDashboardSession(null);
+        setSessionEpoch((current) => current + 1);
+      }
+    };
+    window.addEventListener("pagehide", hide);
+    window.addEventListener("pageshow", show);
+    return () => {
+      window.removeEventListener("pagehide", hide);
+      window.removeEventListener("pageshow", show);
+    };
+  }, [closeSession]);
   useEffect(() => {
     if (!authenticated || !dashboardId || trackedDashboard.current === dashboardId) return;
+    closeSession();
     trackedDashboard.current = dashboardId;
-    firstInsightDashboard.current = null;
-    dashboardViewedAt.current = Date.now();
-    recordProductEvent({ event_type: "dashboard_view", model_name: regional.intent.model })
+    const session: DashboardSession = {
+      id: crypto.randomUUID(), dashboardId, opened: false, closed: false,
+      startedAt: Date.now(), insight: null, insightSent: false,
+    };
+    sessionRef.current = session;
+    setDashboardSession(null);
+    recordProductEvent({
+      event_type: "dashboard_view",
+      model_name: regional.intent.model,
+      dashboard_id: dashboardId,
+      session_id: session.id,
+    }).then(() => {
+      if (sessionRef.current === session && !session.closed) {
+        session.opened = true;
+        setDashboardSession(session.id);
+        if (session.insight) reportInsight(session.insight.kind);
+      }
+    })
       .catch((error: unknown) => setTelemetryError(
         error instanceof Error ? error.message : "Could not record dashboard telemetry.",
       ));
-  }, [authenticated, dashboardId, regional.intent.model]);
+  }, [authenticated, dashboardId, regional.intent.model, sessionEpoch, closeSession, reportInsight]);
+  const hasDashboardResult = Boolean(summary.data || regional.data || activity.data || cohort.data);
+  useEffect(() => {
+    const session = sessionRef.current;
+    if (
+      !dashboardId || !hasDashboardResult || explorerOpen || governanceOpen ||
+      session?.dashboardId !== dashboardId || session.closed
+    ) return;
+    let timer: number | undefined;
+    const updateVisibility = () => {
+      window.clearTimeout(timer);
+      if (document.visibilityState === "visible") {
+        timer = window.setTimeout(() => reportInsight("dwell"), 10_000);
+      }
+    };
+    updateVisibility();
+    document.addEventListener("visibilitychange", updateVisibility);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", updateVisibility);
+    };
+  }, [dashboardId, hasDashboardResult, explorerOpen, governanceOpen, sessionEpoch, reportInsight]);
+  const reportTileView = useCallback((tileId: string) => {
+    const session = sessionRef.current;
+    if (!session?.opened || session.closed) return;
+    recordProductEvent({
+      event_type: "tile_view",
+      dashboard_id: session.dashboardId,
+      session_id: session.id,
+      tile_id: tileId,
+    }).catch((error: unknown) => setTelemetryError(
+      error instanceof Error ? error.message : "Could not record tile view.",
+    ));
+  }, []);
+  const inventoryIds = new Set(
+    Array.isArray(activeDashboard?.definition.tiles)
+      ? activeDashboard.definition.tiles.flatMap((tile: unknown) =>
+        typeof tile === "object" && tile !== null && "id" in tile && typeof tile.id === "string"
+          ? [tile.id]
+          : [])
+      : [],
+  );
   useEffect(() => {
     if (!activeDashboard || restoredDashboard.current === activeDashboard.id) return;
     restoredDashboard.current = activeDashboard.id;
@@ -246,6 +389,7 @@ export function DashboardView() {
       return updateDashboard(activeDashboard.id, activeDashboard.title, {
         ...activeDashboard.definition,
         filters: regional.intent.filters ?? [],
+        tiles: TILE_INVENTORY,
       });
     },
     onSuccess: async () => queryClient.invalidateQueries({ queryKey: ["dashboards"] }),
@@ -265,32 +409,22 @@ export function DashboardView() {
     [regional.setIntent],
   );
   const chooseRegion = useCallback((value: string) => {
-    if (dashboardId && firstInsightDashboard.current !== dashboardId) {
-      firstInsightDashboard.current = dashboardId;
-      recordProductEvent({
-        event_type: "insight",
-        model_name: regional.intent.model,
-        duration_ms: dashboardViewedAt.current === null
-          ? undefined
-          : Date.now() - dashboardViewedAt.current,
-      }).catch((error: unknown) => setTelemetryError(
-        error instanceof Error ? error.message : "Could not record dashboard telemetry.",
-      ));
-    }
+    reportInsight("drilldown");
     regional.setIntent((current) => ({
       ...current,
       filters: value ? [{ dimension: "region", operator: "eq", values: [value] }] : [],
     }));
     setTarget({ metric: "revenue", region: value || "all" });
-  }, [dashboardId, regional.intent.model, regional.setIntent]);
+  }, [reportInsight, regional.setIntent]);
   const logout = useCallback((sessionEnded = false) => {
+    closeSession();
     setAccessToken(null);
     queryClient.clear();
     initializedDashboard.current = false;
     restoredDashboard.current = null;
     trackedDashboard.current = null;
-    firstInsightDashboard.current = null;
-    dashboardViewedAt.current = null;
+    sessionRef.current = null;
+    setDashboardSession(null);
     setRestoreError(null);
     setTelemetryError(null);
     setGovernanceOpen(false);
@@ -304,7 +438,7 @@ export function DashboardView() {
     window.history.replaceState(null, "", url);
     setLoginError(sessionEnded ? "Your session has ended. Sign in again." : null);
     setAuthenticated(false);
-  }, [queryClient, regional.setIntent]);
+  }, [closeSession, queryClient, regional.setIntent]);
   useEffect(() => {
     const sessionEnded = () => logout(true);
     window.addEventListener(SESSION_EXPIRED_EVENT, sessionEnded);
@@ -384,6 +518,7 @@ export function DashboardView() {
         }
         kpis={
           <>
+            <TrackedTile id="revenue-kpi" active={Boolean(dashboardSession) && inventoryIds.has("revenue-kpi")} onVisible={reportTileView} onError={setTelemetryError}>
             <KpiCard
               title="Revenue"
               metric="revenue"
@@ -396,6 +531,8 @@ export function DashboardView() {
               trend={metricTrend(revenueTrend.data, "revenue")}
               onGlossarySelect={openGlossary}
             />
+            </TrackedTile>
+            <TrackedTile id="orders-kpi" active={Boolean(dashboardSession) && inventoryIds.has("orders-kpi")} onVisible={reportTileView} onError={setTelemetryError}>
             <KpiCard
               title="Orders"
               metric="order_count"
@@ -408,6 +545,8 @@ export function DashboardView() {
               trend={metricTrend(revenueTrend.data, "order_count")}
               onGlossarySelect={openGlossary}
             />
+            </TrackedTile>
+            <TrackedTile id="active-volume-kpi" active={Boolean(dashboardSession) && inventoryIds.has("active-volume-kpi")} onVisible={reportTileView} onError={setTelemetryError}>
             <KpiCard
               title="Active cohort balance"
               metric="active_volume"
@@ -420,10 +559,12 @@ export function DashboardView() {
               trend={metricTrend(activityTrend.data, "active_volume")}
               onGlossarySelect={openGlossary}
             />
+            </TrackedTile>
           </>
         }
         charts={
           <>
+            <TrackedTile id="revenue-by-region" active={Boolean(dashboardSession) && inventoryIds.has("revenue-by-region")} onVisible={reportTileView} onError={setTelemetryError}>
             <ChartTile
               title="Revenue by region"
               result={regional.data}
@@ -453,6 +594,8 @@ export function DashboardView() {
                 </label>
               </div>
             </ChartTile>
+            </TrackedTile>
+            <TrackedTile id="cohort-matrix" active={Boolean(dashboardSession) && inventoryIds.has("cohort-matrix")} onVisible={reportTileView} onError={setTelemetryError}>
             <Suspense fallback={<div className="tile tile-message">Loading cohort chart…</div>}>
               <CohortMatrixTile
                 result={cohort.data}
@@ -460,10 +603,14 @@ export function DashboardView() {
                 isFetching={cohort.isFetching}
                 error={cohort.error}
                 onRetry={retryCohort}
-                onSelectPoint={setTarget}
+                onSelectPoint={(point) => {
+                  reportInsight("drilldown");
+                  setTarget(point);
+                }}
                 onGlossarySelect={openGlossary}
               />
             </Suspense>
+            </TrackedTile>
           </>
         }
       />
@@ -485,6 +632,9 @@ export function DashboardView() {
             target={target}
             filterContext={annotationFilterContext}
             readOnly={!canAddAnnotation}
+            onSaved={(savedDashboardId) => {
+              if (sessionRef.current?.dashboardId === savedDashboardId) reportInsight("annotation");
+            }}
           />
         )}
         <div className="annotation-list">
@@ -501,13 +651,46 @@ export function DashboardView() {
         </div>
       </section>
       {explorerOpen && (
-        <ExplorerDrawer intent={regional.intent} onClose={() => setExplorerOpen(false)} onGlossarySelect={openGlossary} />
+        <ExplorerDrawer
+          intent={regional.intent}
+          onClose={() => setExplorerOpen(false)}
+          onGlossarySelect={openGlossary}
+          onExplore={() => reportInsight("drilldown")}
+        />
       )}
       {governanceOpen && (
         <Phase4Panel intent={regional.intent} onClose={closeGovernance} />
       )}
     </>
   );
+}
+
+function TrackedTile({
+  id, active, onVisible, onError, children,
+}: {
+  id: string;
+  active: boolean;
+  onVisible: (id: string) => void;
+  onError: (message: string) => void;
+  children: ReactNode;
+}) {
+  const element = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!active || !element.current) return;
+    if (typeof IntersectionObserver === "undefined") {
+      onError("Tile view tracking is unavailable in this browser.");
+      return;
+    }
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) {
+        onVisible(id);
+        observer.disconnect();
+      }
+    });
+    observer.observe(element.current);
+    return () => observer.disconnect();
+  }, [active, id, onVisible, onError]);
+  return <div ref={element}>{children}</div>;
 }
 
 function formatTarget(target: Record<string, unknown>): string {

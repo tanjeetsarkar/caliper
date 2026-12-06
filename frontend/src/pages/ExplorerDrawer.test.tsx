@@ -33,16 +33,19 @@ it("submits a governed server-side slice and closes with Escape", async () => {
     }],
   });
   const close = vi.fn();
+  const explore = vi.fn();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={client}>
-      <ExplorerDrawer intent={initialIntent} onClose={close} />
+      <ExplorerDrawer intent={initialIntent} onClose={close} onExplore={explore} />
     </QueryClientProvider>,
   );
   await screen.findByLabelText("Data model");
   fireEvent.change(screen.getByLabelText("Metric"), { target: { value: "order_count" } });
   fireEvent.change(screen.getByLabelText("Group by"), { target: { value: "org_unit_id" } });
   fireEvent.change(screen.getByLabelText("Filter dimension"), { target: { value: "region" } });
+  fireEvent.click(screen.getByRole("button", { name: "Run exploration" }));
+  expect(explore).not.toHaveBeenCalled();
   fireEvent.change(screen.getByLabelText("Filter value"), { target: { value: "north" } });
   fireEvent.click(screen.getByRole("button", { name: "Run exploration" }));
   await waitFor(() => expect(executeQuery).toHaveBeenLastCalledWith(
@@ -54,6 +57,7 @@ it("submits a governed server-side slice and closes with Escape", async () => {
     }),
     expect.any(AbortSignal),
   ));
+  expect(explore).toHaveBeenCalledOnce();
   fireEvent.keyDown(window, { key: "Escape" });
   expect(close).toHaveBeenCalledOnce();
 });
