@@ -4,6 +4,8 @@ from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
+from app.core.cancellation import CancellationObservation
+
 
 class InMemoryLRUCache[T]:
     def __init__(self, max_entries: int = 1024) -> None:
@@ -39,6 +41,7 @@ class InMemoryLRUCache[T]:
 class _Flight[T]:
     task: asyncio.Task[T]
     waiters: int
+    cancellation: CancellationObservation | None
 
 
 class SingleFlight[T]:
@@ -46,7 +49,13 @@ class SingleFlight[T]:
         self._flights: dict[str, _Flight[T]] = {}
         self._lock = asyncio.Lock()
 
-    async def run(self, key: str, operation: Callable[[], Awaitable[T]]) -> tuple[T, bool]:
+    async def run(
+        self,
+        key: str,
+        operation: Callable[[], Awaitable[T]],
+        *,
+        cancellation: CancellationObservation | None = None,
+    ) -> tuple[T, bool]:
         async with self._lock:
             flight = self._flights.get(key)
             owner = flight is None
@@ -55,7 +64,9 @@ class SingleFlight[T]:
                 async def execute() -> T:
                     return await operation()
 
-                flight = _Flight(asyncio.create_task(execute()), waiters=0)
+                flight = _Flight(
+                    asyncio.create_task(execute()), waiters=0, cancellation=cancellation
+                )
                 self._flights[key] = flight
             flight.waiters += 1
 
@@ -72,3 +83,5 @@ class SingleFlight[T]:
             if cancel_task is not None:
                 cancel_task.cancel()
                 await asyncio.gather(cancel_task, return_exceptions=True)
+                if cancellation is not None and flight.cancellation is not None:
+                    cancellation.warehouse_interrupted = flight.cancellation.warehouse_interrupted

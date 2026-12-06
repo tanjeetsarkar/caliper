@@ -1,0 +1,77 @@
+/* Design tokens. Text colours meet WCAG AA (≥4.5:1) on their surfaces; UI borders ≥3:1. */
+:root {
+  --font-sans: "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: ui-monospace, "Cascadia Code", Menlo, monospace;
+
+  --color-bg: #f4f6f7;
+  --color-surface: #ffffff;
+  --color-surface-muted: #f8fafb;
+  --color-text: #1f2d3a;
+  --color-text-muted: #56626e;
+  --color-border: #d5dce1;
+  --color-border-strong: #7d8b97;
+  --color-primary: #2d4f6e;
+  --color-primary-hover: #213c55;
+  --color-on-primary: #ffffff;
+  --color-link: #1f5f99;
+  --color-danger: #a8322a;
+  --color-danger-bg: #fbeceb;
+  --color-warning: #8a5300;
+  --color-warning-bg: #fff4e0;
+  --color-success: #1f6b47;
+  --color-success-bg: #e8f5ee;
+  --color-info-bg: #eaf2fa;
+  --color-focus: #1a6fd1;
+  --color-add: #e6f4ea;
+  --color-del: #fbe9e7;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+
+  --radius-sm: 6px;
+  --radius: 10px;
+  --radius-lg: 14px;
+  --shadow: 0 1px 2px rgb(16 24 32 / 6%), 0 4px 12px rgb(16 24 32 / 6%);
+  --shadow-overlay: 0 12px 40px rgb(16 24 32 / 25%);
+  --focus-ring: 0 0 0 3px var(--color-surface), 0 0 0 5px var(--color-focus);
+  --transition: 120ms ease;
+
+  --sidenav-width: 200px;
+  --topbar-height: 56px;
+}
+
+/* Dashboard themes only recolour the dashboard canvas. */
+[data-theme="dark"] .dashboard-canvas {
+  --color-surface: #151b23;
+  --color-surface-muted: #1e2630;
+  --color-text: #e8edf2;
+  --color-text-muted: #aab6c2;
+  --color-border: #3a4652;
+  --color-border-strong: #8592a0;
+  --color-link: #8cc4ff;
+  --color-warning-bg: #3a2c12;
+  --color-warning: #fbd38d;
+  color: var(--color-text);
+}
+
+[data-theme="high_contrast"] .dashboard-canvas {
+  --color-text: #000000;
+  --color-text-muted: #2b2b2b;
+  --color-border: #000000;
+  --color-border-strong: #000000;
+  --color-link: #00349c;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root { --transition: 0ms; }
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

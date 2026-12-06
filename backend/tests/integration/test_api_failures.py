@@ -28,7 +28,7 @@ async def test_query_completion_does_not_hang_if_disconnect_check_swallows_cance
             return False
         return False
 
-    async def execute(intent, context, trace_id):
+    async def execute(intent, context, trace_id, *, cancellation):
         await entered.wait()
         return result
 
@@ -51,16 +51,20 @@ async def test_query_completion_does_not_hang_if_disconnect_check_swallows_cance
         if not pending.done():
             await asyncio.wait_for(pending, timeout=1)
 
+
 @pytest.mark.asyncio
 async def test_query_errors_return_traces_and_persist_failure_audits(
     query_app, metadata_engine, authorization
 ) -> None:
     class Warehouse:
         async def execute_cancellable(self, sql, parameters):
+            if "source_table" in parameters:  # freshness watermark lookup
+                return await demo.execute_cancellable(sql, parameters)
             if "timeout" in parameters.values():
                 await asyncio.sleep(0.2)
             raise duckdb.Error("test warehouse failure")
 
+    demo = query_app.state.demo_warehouse
     executor = query_app.state.query_executor
     executor._warehouse = Warehouse()
     headers = authorization(subject="failure-cases")

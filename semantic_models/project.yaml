@@ -1,8 +1,13 @@
 version: "1.0"
 timezone: UTC
 data_sources:
+  # Connection details are not stored in Git. Caliper reads them from the
+  # environment variable CALIPER_DS_<NAME>_URL, e.g. CALIPER_DS_PRIMARY_WAREHOUSE_URL.
+  # The demo DuckDB source falls back to DUCKDB_PATH when the variable is unset.
   primary_warehouse:
     adapter: duckdb
-    path: local_warehouse.duckdb
+    # Optional: a table recording when each source table was last loaded.
+    # Enables freshness badges and safe use of pre-aggregated rollup tables.
+    watermark_table: caliper_ingestion_watermarks
 defaults:
   tier: operational

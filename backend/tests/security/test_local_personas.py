@@ -6,52 +6,73 @@ from app.main import app
 
 
 @pytest.mark.parametrize(
-    ("persona", "tenant", "expected_scope"),
+    ("persona", "tenant", "role", "scope"),
     [
-        ("acme_analyst", "acme_corp", "query:execute"),
-        ("globex_analyst", "globex_inc", "query:execute"),
-        ("acme_compliance", "acme_corp", "pii:unmask"),
+        ("viewer", "acme_corp", "viewer", "dashboards:read"),
+        ("analyst", "acme_corp", "analyst", "drafts:write"),
+        ("steward", "acme_corp", "steward", "versions:activate"),
+        ("admin", "acme_corp", "admin", "admin:read"),
+        ("globex_analyst", "globex_inc", "analyst", "charts:write"),
     ],
 )
-def test_local_personas_issue_scoped_server_signed_tokens(persona, tenant, expected_scope) -> None:
+def test_local_personas_issue_role_based_server_signed_tokens(persona, tenant, role, scope) -> None:
     client = TestClient(app)
     response = client.post(
         "/api/v1/auth/local-token",
         json={"persona": persona, "tenant_id": "untrusted_override"},
     )
     assert response.status_code == 200
+    token = response.json()["access_token"]
     claims = jwt.decode(
-        response.json()["access_token"],
+        token,
         app.state.settings.jwt_secret.get_secret_value(),
         algorithms=[app.state.settings.jwt_algorithm],
     )
     assert claims["tenant_id"] == tenant
-    assert expected_scope in claims["scopes"]
-    assert claims["sub"].startswith("local_")
+    assert claims["sub"] == f"local_{persona}"
+    capabilities = client.get(
+        "/api/v1/auth/capabilities", headers={"Authorization": f"Bearer {token}"}
+    ).json()
+    assert capabilities["role"] == role
+    assert capabilities["tenant_id"] == tenant
+    assert scope in capabilities["scopes"]
+
+
+def test_auth_config_lists_demo_personas_in_local_mode() -> None:
+    body = TestClient(app).get("/api/v1/auth/config").json()
+    assert body["mode"] == "local"
+    assert [persona["id"] for persona in body["personas"]][:4] == [
+        "viewer",
+        "analyst",
+        "steward",
+        "admin",
+    ]
 
 
 def test_local_persona_endpoint_is_disabled_outside_local(monkeypatch) -> None:
     monkeypatch.setattr(app.state.settings, "environment", "production")
-    client = TestClient(app)
-    response = client.post(
-        "/api/v1/auth/local-token",
-        json={"persona": "acme_analyst"},
-    )
+    response = TestClient(app).post("/api/v1/auth/local-token", json={"persona": "analyst"})
     assert response.status_code == 404
 
 
-@pytest.mark.parametrize(
-    ("persona", "can_write"),
-    [("acme_executive", True), ("acme_compliance", False)],
-)
-def test_session_capabilities_reflect_verified_token_scopes(persona, can_write) -> None:
+def test_missing_permission_explains_the_required_role() -> None:
     client = TestClient(app)
-    token = client.post("/api/v1/auth/local-token", json={"persona": persona}).json()[
+    token = client.post("/api/v1/auth/local-token", json={"persona": "viewer"}).json()[
         "access_token"
     ]
-    response = client.get("/api/v1/auth/capabilities", headers={"Authorization": f"Bearer {token}"})
-    assert response.status_code == 200
-    assert response.json() == {
-        "can_create_dashboard": can_write,
-        "can_add_annotation": can_write,
-    }
+    response = client.post(
+        "/api/v1/drafts",
+        headers={"Authorization": f"Bearer {token}"},
+        json={
+            "model": "orders",
+            "name": "avg_revenue",
+            "label": "Average revenue",
+            "aggregation": "avg",
+            "source_metric": "revenue",
+            "stakeholder_summary": "Average order value.",
+        },
+    )
+    assert response.status_code == 403
+    detail = response.json()["detail"]
+    assert detail["code"] == "forbidden"
+    assert "analyst" in detail["message"]

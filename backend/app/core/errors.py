@@ -10,6 +10,10 @@ class ModelValidationError(CaliperError):
     pass
 
 
+class SemanticBundleUnavailable(CaliperError):
+    pass
+
+
 class UnsafeFanOutError(CaliperError):
     pass
 

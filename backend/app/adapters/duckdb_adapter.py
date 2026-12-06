@@ -5,6 +5,8 @@ from typing import Any
 
 import duckdb
 
+from app.core.cancellation import record_warehouse_interruption
+
 
 class DuckDBAdapter:
     def __init__(self, path: str | Path, read_only: bool = True) -> None:
@@ -31,7 +33,9 @@ class DuckDBAdapter:
             while not task.done():
                 handle.cancel()
                 await asyncio.wait((task,), timeout=0.01)
-            await asyncio.gather(task, return_exceptions=True)
+            outcome = await asyncio.gather(task, return_exceptions=True)
+            if isinstance(outcome[0], duckdb.InterruptException):
+                record_warehouse_interruption()
             raise
 
     def row_counts(self) -> dict[str, int]:

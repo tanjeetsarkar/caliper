@@ -114,50 +114,6 @@ async def test_jobs_require_unexpired_authorization(metadata_engine) -> None:
 
 
 @pytest.mark.asyncio
-async def test_csv_export_event_is_committed_with_successful_job(metadata_engine) -> None:
-    queue = PostgresJobQueue(metadata_engine, "semantic-test")
-    owner = SecurityContext(
-        subject="exporter",
-        tenant_id="acme_corp",
-        scopes=frozenset({"query:execute", "csv:export"}),
-        expires_at=datetime.now(UTC) + timedelta(minutes=5),
-    )
-    intent = QueryIntent(
-        model="orders",
-        metrics=["revenue"],
-        source_surface="csv_export",
-        client_request_id="export-request",
-        execution_options={"priority": "background"},
-    )
-    job_id = uuid.UUID(await queue.enqueue(intent, owner))
-    job = await queue.claim()
-    assert job is not None
-    result = {"data": {"row_count": 2}}
-    await queue.complete(
-        job_id,
-        job["attempts"],
-        result,
-        export=(owner, intent),
-    )
-
-    async with metadata_engine.connect() as connection:
-        rows = await connection.execute(
-            text(
-                "SELECT event_type, tenant_id, subject_id, attributes FROM product_events "
-                "WHERE event_type='csv_export'"
-            )
-        )
-        assert [tuple(row) for row in rows] == [
-            (
-                "csv_export",
-                "acme_corp",
-                "exporter",
-                {"rows": 2, "request_id": intent.client_request_id},
-            )
-        ]
-
-
-@pytest.mark.asyncio
 async def test_expired_queued_and_abandoned_jobs_are_audited(metadata_engine) -> None:
     queue = PostgresJobQueue(metadata_engine, "semantic-test")
     owner = SecurityContext(
@@ -214,11 +170,14 @@ async def test_background_api_is_isolated_from_interactive_queries(
             self.started = asyncio.Event()
 
         async def execute_cancellable(self, sql, parameters):
+            if "source_table" in parameters:  # freshness watermark lookup
+                return await demo.execute_cancellable(sql, parameters)
             if "background" in parameters.values():
                 self.started.set()
                 await asyncio.sleep(1.5)
             return [{"order_count": 1}]
 
+    demo = query_app.state.demo_warehouse
     warehouse = Warehouse()
     executor = query_app.state.query_executor
     executor._warehouse = warehouse

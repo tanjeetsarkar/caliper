@@ -6,6 +6,7 @@ from mcp.server.fastmcp import Context, FastMCP
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.api.dependencies import require_scope
+from app.api.v1.catalog import catalog_payload
 from app.core.contracts import QueryIntent, SecurityContext
 from app.core.errors import PolicyViolation
 from app.router.executor import FreshnessUnavailableError, QueryExecutor
@@ -82,36 +83,10 @@ def create_mcp_app(parent_app: Any) -> Any:
         """List semantic models visible to the authenticated user."""
         context = _request_context(ctx)
         require_scope(context, "catalog:read")
-        semantic: SemanticLoader = parent_app.state.semantic
-        needle = search.casefold().strip()
-        models: list[dict[str, Any]] = []
-        for model_name, model in semantic.models.items():
-            config = model["model"]
-            masked = set(model.get("security", {}).get("masked_columns", []))
-            dimensions = [
-                item["name"]
-                for item in model.get("dimensions", [])
-                if context.can_unmask_pii
-                or not any(column in item.get("sql", "") for column in masked)
-            ]
-            entry = {
-                "name": model_name,
-                "label": config.get("label", model_name),
-                "owner": config["owner"],
-                "certification_tier": config.get("tier", "sandbox"),
-                "dimensions": dimensions,
-                "metrics": [
-                    {
-                        "name": metric["name"],
-                        "label": metric.get("label", metric["name"]),
-                        "terminology": metric.get("terminology", {}),
-                    }
-                    for metric in model.get("metrics", [])
-                ],
-            }
-            if not needle or needle in json.dumps(entry, sort_keys=True).casefold():
-                models.append(entry)
-        return {"semantic_version": semantic.semantic_version, "models": models}
+        semantic: SemanticLoader = await parent_app.state.query_executor.semantic()
+        if len(search) > 128:
+            raise ValueError("search must not exceed 128 characters")
+        return catalog_payload(semantic, context, search)
 
     @server.tool()
     async def lookup_glossary_term(ctx: Context[Any, Any, Any], term: str) -> dict[str, Any]:
@@ -121,7 +96,7 @@ def create_mcp_app(parent_app: Any) -> Any:
         needle = term.strip().casefold()
         if not needle:
             raise ValueError("term must not be empty")
-        semantic: SemanticLoader = parent_app.state.semantic
+        semantic: SemanticLoader = await parent_app.state.query_executor.semantic()
         match = next(
             (
                 item
@@ -152,7 +127,7 @@ def create_mcp_app(parent_app: Any) -> Any:
         executor: QueryExecutor = parent_app.state.query_executor
         try:
             result = await executor.execute(query, context)
-            return result.model_dump(mode="json")
+            return result.model_dump(mode="json", by_alias=True)
         except (ValueError, FreshnessUnavailableError):
             raise
 

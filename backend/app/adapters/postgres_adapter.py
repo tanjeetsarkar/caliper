@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import re
 from collections.abc import Sequence
 from typing import Any
@@ -6,7 +7,10 @@ from typing import Any
 import asyncpg
 from sqlglot import parse_one
 
+from app.core.cancellation import record_warehouse_interruption
+
 _NAMED_PARAMETER = re.compile(r"%\(([A-Za-z_][A-Za-z0-9_]*)\)s")
+logger = logging.getLogger(__name__)
 
 
 class PostgresAdapter:
@@ -27,14 +31,33 @@ class PostgresAdapter:
             backend_pid = await connection.fetchval("SELECT pg_backend_pid()")
             query = asyncio.create_task(connection.fetch(postgres_sql, *values))
             try:
-                records = await query
+                records = await asyncio.shield(query)
             except asyncio.CancelledError:
-                cancel_connection = await asyncpg.connect(self._dsn)
+                signalled = False
                 try:
-                    await cancel_connection.fetchval("SELECT pg_cancel_backend($1)", backend_pid)
-                finally:
-                    await cancel_connection.close()
-                await asyncio.gather(query, return_exceptions=True)
+                    cancel_connection = await asyncpg.connect(self._dsn, timeout=2)
+                    try:
+                        signalled = await cancel_connection.fetchval(
+                            "SELECT pg_cancel_backend($1)", backend_pid, timeout=2
+                        )
+                    finally:
+                        await cancel_connection.close(timeout=2)
+                except (
+                    OSError,
+                    TimeoutError,
+                    asyncpg.PostgresError,
+                    asyncpg.InterfaceError,
+                ) as exc:
+                    logger.warning(
+                        "Warehouse cancellation control connection failed (%s)",
+                        type(exc).__name__,
+                    )
+                if not signalled and not query.done():
+                    logger.warning("Warehouse interruption was not confirmed; cancelling query")
+                    query.cancel()
+                outcome = await asyncio.gather(query, return_exceptions=True)
+                if signalled and isinstance(outcome[0], asyncpg.QueryCanceledError):
+                    record_warehouse_interruption()
                 raise
         return [dict(record) for record in records]
 

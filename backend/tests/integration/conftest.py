@@ -5,7 +5,6 @@ import socket
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from types import SimpleNamespace
 
 import jwt
 import pytest
@@ -18,12 +17,20 @@ from httpx import AsyncClient
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from app.adapters.duckdb_adapter import DuckDBAdapter
-from app.api.v1.phase4 import router as phase4_router
+from app.adapters.registry import WarehouseRegistry
+from app.api.v1.admin import router as admin_router
+from app.api.v1.charts import router as charts_router
+from app.api.v1.dashboards import router as dashboards_router
+from app.api.v1.drafts import router as drafts_router
+from app.api.v1.exports import router as exports_router
 from app.api.v1.query import router as query_router
+from app.api.v1.versions import router as versions_router
+from app.config import Settings
 from app.gateway.auth import JWTAuthProvider
+from app.gitrepo import GitRepo, seed_bare_repository
 from app.router.executor import QueryExecutor
 from app.router.job_queue import PostgresJobQueue
+from app.semantic.state import SemanticState
 
 TEST_SECRET = "local-integration-signing-secret-that-is-long-enough"
 
@@ -34,6 +41,11 @@ def _upgrade_schema(
         "0001_phase0_metadata.py",
         "0002_phase2_query_metadata.py",
         "0003_phase4_governance.py",
+        "0004_tenant_semantics.py",
+        "0005_spreadsheet_codes.py",
+        "0006_semantic_releases.py",
+        "0007_observability.py",
+        "0008_git_refoundation.py",
     ),
 ) -> None:
     versions = Path(__file__).resolve().parents[2] / "alembic" / "versions"
@@ -93,14 +105,18 @@ def authorization():
         roles=None,
         scopes=None,
         expires_in=300,
+        allowed_org_units=None,
+        role="viewer",
+        name=None,
     ):
         token = jwt.encode(
             {
                 "sub": subject,
+                "name": name or subject,
                 "tenant_id": tenant,
-                "roles": roles or ["executive"],
-                "rls_attributes": {"allowed_org_units": []},
-                "scopes": scopes or ["query:execute", "catalog:read", "dashboard:read"],
+                "roles": [role, *(roles or ["executive"])],
+                "rls_attributes": {"allowed_org_units": allowed_org_units or []},
+                "scopes": scopes or [],
                 "iat": datetime.now(UTC),
                 "exp": datetime.now(UTC) + timedelta(seconds=expires_in),
             },
@@ -112,31 +128,50 @@ def authorization():
     return issue
 
 
+@pytest.fixture
+def semantic_remote(tmp_path):
+    """A bare Git repository holding the demo semantic models (the 'remote')."""
+    remote = tmp_path / "semantic-remote.git"
+    seed_bare_repository(
+        remote, Path(__file__).resolve().parents[3] / "semantic_models", root="semantic_models"
+    )
+    return remote
+
+
 @pytest_asyncio.fixture
-async def query_app(metadata_engine, semantic_loader, seeded_database):
+async def query_app(metadata_engine, semantic_loader, seeded_database, semantic_remote, tmp_path):
     app = FastAPI()
     app.state.metadata_engine = metadata_engine
     app.state.auth = JWTAuthProvider(TEST_SECRET)
-    app.state.semantic = semantic_loader
-    app.state.settings = SimpleNamespace(
-        github_repository=None,
-        github_token=None,
-        github_webhook_secret=None,
-        github_base_branch="main",
-        github_drafts_path="semantic_models/drafts",
+    app.state.settings = Settings(jwt_secret=TEST_SECRET, duckdb_path=str(seeded_database))
+    repo = GitRepo(tmp_path / "semantic-cache.git", str(semantic_remote), root="semantic_models")
+    state = SemanticState(repo, metadata_engine, ttl_seconds=0)
+    await state.start()
+    registry = WarehouseRegistry(duckdb_path=str(seeded_database))
+    app.state.semantic_state = state
+    app.state.warehouse_registry = registry
+    app.state.query_executor = QueryExecutor(state, registry, metadata_engine)
+    semantic = await state.current()
+    # The real demo warehouse, for fakes that pass freshness-watermark reads through.
+    app.state.demo_warehouse = await registry.adapter_for(
+        "primary_warehouse", semantic.data_sources["primary_warehouse"]
     )
-    adapter = DuckDBAdapter(seeded_database)
-    app.state.query_executor = QueryExecutor(
-        semantic_loader, adapter, metadata_engine, seeded_database
-    )
-    app.state.job_queue = PostgresJobQueue(metadata_engine, semantic_loader.semantic_version)
-    app.include_router(query_router)
-    app.include_router(phase4_router)
+    app.state.job_queue = PostgresJobQueue(metadata_engine)
+    for router in (
+        query_router,
+        exports_router,
+        charts_router,
+        dashboards_router,
+        drafts_router,
+        versions_router,
+        admin_router,
+    ):
+        app.include_router(router)
     try:
         yield app
     finally:
         await app.state.query_executor.close()
-        adapter.close()
+        await registry.close()
 
 
 @pytest_asyncio.fixture

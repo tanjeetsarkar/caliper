@@ -1,3 +1,4 @@
+import json
 import uuid
 
 import pytest
@@ -124,26 +125,26 @@ async def test_phase4_upgrade_preserves_existing_rows_and_freezes_snapshots(
             text(
                 "INSERT INTO approval_requests "
                 "(id, tenant_id, maker_user_id, status, payload) "
-                "VALUES (:id, 'acme_corp', 'maker', 'approved', '{\"legacy\":true}')"
+                "VALUES (:id, 'acme_corp', 'maker', 'approved', CAST(:payload AS JSONB))"
             ),
-            {"id": approval_id},
+            {"id": approval_id, "payload": '{"legacy":true}'},
         )
         await connection.execute(
             text(
                 "INSERT INTO frozen_snapshots "
                 "(id, tenant_id, model_name, as_of_date, semantic_version, payload, created_by) "
                 "VALUES (:id, 'acme_corp', 'orders', '2025-01-01', 'old-version', "
-                "'{\"rows\":1}', 'maker')"
+                "CAST(:payload AS JSONB), 'maker')"
             ),
-            {"id": snapshot_id},
+            {"id": snapshot_id, "payload": '{"rows":1}'},
         )
         await connection.execute(
             text(
                 "INSERT INTO reconciliation_runs "
                 "(id, tenant_id, model_name, status, result) "
-                "VALUES (:id, 'acme_corp', 'orders', 'matched', '{\"legacy\":true}')"
+                "VALUES (:id, 'acme_corp', 'orders', 'matched', CAST(:result AS JSONB))"
             ),
-            {"id": reconciliation_id},
+            {"id": reconciliation_id, "result": '{"legacy":true}'},
         )
         await connection.run_sync(apply_migrations, ("0002_phase2_query_metadata.py",))
         await connection.run_sync(apply_migrations, ("0003_phase4_governance.py",))
@@ -172,6 +173,16 @@ async def test_phase4_upgrade_preserves_existing_rows_and_freezes_snapshots(
             )
         ).one()
         assert tuple(snapshot) == ({"rows": 1}, "old-version", None)
+        await connection.run_sync(apply_migrations, ("0004_tenant_semantics.py",))
+        bundle = (
+            await connection.execute(
+                text(
+                    "SELECT relative_path, semantic_version, approval_id "
+                    "FROM tenant_semantic_bundles WHERE tenant_id='acme_corp'"
+                )
+            )
+        ).one()
+        assert tuple(bundle) == (".", None, None)
 
         async with connection.begin_nested() as savepoint:
             with pytest.raises(DBAPIError, match="frozen snapshots are immutable"):
@@ -180,3 +191,80 @@ async def test_phase4_upgrade_preserves_existing_rows_and_freezes_snapshots(
                     {"id": snapshot_id},
                 )
             await savepoint.rollback()
+
+
+@pytest.mark.asyncio
+async def test_git_refoundation_turns_tile_dashboards_into_charts(
+    empty_metadata_engine, apply_migrations
+) -> None:
+    dashboard_id = uuid.uuid4()
+    legacy = {
+        "tiles": [
+            {"id": "revenue", "title": "Revenue", "model": "orders", "metrics": ["revenue"]},
+            {
+                "id": "trend",
+                "model": "orders",
+                "metrics": ["revenue"],
+                "dimensions": [{"name": "order_month"}],
+            },
+            {"id": "broken"},
+        ]
+    }
+    async with empty_metadata_engine.begin() as connection:
+        await connection.run_sync(
+            apply_migrations,
+            tuple(
+                f"000{index}_{name}.py"
+                for index, name in enumerate(
+                    [
+                        "phase0_metadata",
+                        "phase2_query_metadata",
+                        "phase4_governance",
+                        "tenant_semantics",
+                        "spreadsheet_codes",
+                        "semantic_releases",
+                        "observability",
+                    ],
+                    start=1,
+                )
+            ),
+        )
+        await connection.execute(
+            text("INSERT INTO tenants (id, name) VALUES ('acme_corp', 'Acme')")
+        )
+        await connection.execute(
+            text(
+                "INSERT INTO dashboards (id, tenant_id, owner_id, title, definition) "
+                "VALUES (:id, 'acme_corp', 'owner', 'Legacy', CAST(:definition AS JSONB))"
+            ),
+            {"id": dashboard_id, "definition": json.dumps(legacy)},
+        )
+        await connection.run_sync(apply_migrations, ("0008_git_refoundation.py",))
+
+        row = (
+            await connection.execute(
+                text("SELECT status, definition FROM dashboards WHERE id = :id"),
+                {"id": dashboard_id},
+            )
+        ).one()
+        items = row.definition["tabs"][0]["items"]
+        assert row.definition["version"] == 2
+        assert [item["id"] for item in items] == ["revenue", "trend"]
+        charts = {
+            str(chart.id): chart
+            for chart in await connection.execute(
+                text("SELECT id, title, viz_type, owner_id FROM charts")
+            )
+        }
+        assert [charts[item["chart_id"]].viz_type for item in items] == ["kpi", "line"]
+        assert charts[items[0]["chart_id"]].title == "Revenue"
+        assert {chart.owner_id for chart in charts.values()} == {"owner"}
+        tables = set(
+            (
+                await connection.execute(
+                    text("SELECT tablename FROM pg_tables WHERE schemaname = current_schema()")
+                )
+            ).scalars()
+        )
+        assert {"semantic_state", "version_approvals", "charts"} <= tables
+        assert not tables & {"product_events", "semantic_releases", "frozen_snapshots"}

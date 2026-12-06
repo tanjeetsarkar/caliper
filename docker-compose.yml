@@ -1,75 +1,39 @@
+# Try Caliper on your machine: `docker compose up --build`, then open http://localhost:8000
+# This runs the demo: sample data, sample metrics in a local Git repository, and
+# sign-in as one of the demo people. See docs/quickstart.md.
 services:
   postgres:
     image: postgres:16-alpine
     environment:
-      POSTGRES_DB: ${POSTGRES_DB:-caliper_meta}
-      POSTGRES_USER: ${POSTGRES_USER:-caliper}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-localdevpassword}
+      POSTGRES_DB: caliper_meta
+      POSTGRES_USER: caliper
+      POSTGRES_PASSWORD: localdevpassword
     ports:
       - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
-    networks:
-      - caliper
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      test: ["CMD-SHELL", "pg_isready -U caliper -d caliper_meta"]
       interval: 3s
       timeout: 3s
       retries: 10
-  backend:
-    build: ./backend
+
+  caliper:
+    build: .
     ports:
       - "127.0.0.1:8000:8000"
-    networks:
-      - caliper
     environment:
       ENV: local
-      METADATA_DB_URL: ${METADATA_DB_URL:-postgresql+asyncpg://caliper:localdevpassword@postgres:5432/caliper_meta}
-      DUCKDB_PATH: /data/local_warehouse.duckdb
-      SEMANTIC_DIR: /semantic_models
-      JWT_SECRET: ${JWT_SECRET:-replace-this-local-development-secret}
-      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
-      GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:-}
-      GITHUB_REPOSITORY: ${GITHUB_REPOSITORY:-}
-      GITHUB_BASE_BRANCH: ${GITHUB_BASE_BRANCH:-main}
-      GITHUB_DRAFTS_PATH: ${GITHUB_DRAFTS_PATH:-semantic_models/drafts}
+      METADATA_DB_URL: postgresql+asyncpg://caliper:localdevpassword@postgres:5432/caliper_meta
+      PUBLIC_URL: http://localhost:8000
+      CORS_ORIGINS: http://localhost:8000,http://localhost:5173
       CHAOS_LATENCY_MS: ${CHAOS_LATENCY_MS:-0}
-      DISABLE_EXTERNAL_TELEMETRY: "true"
     volumes:
-      - ./backend:/app
-      - ./semantic_models:/semantic_models:ro
-      - warehouse_data:/data
+      - caliper_data:/data
     depends_on:
       postgres:
         condition: service_healthy
-    command: >-
-      sh -c "alembic upgrade head &&
-             (test -f /data/local_warehouse.duckdb || python -m app.scripts.seed_local_data) &&
-             uvicorn app.main:app --host 0.0.0.0 --port 8000"
-  frontend:
-    build: ./frontend
-    ports:
-      - "127.0.0.1:5173:5173"
-    networks:
-      - caliper
-    volumes:
-      - ./frontend/src:/app/src
-      - ./frontend/index.html:/app/index.html:ro
-      - ./frontend/tsconfig.json:/app/tsconfig.json:ro
-      - ./frontend/vite.config.ts:/app/vite.config.ts:ro
-    environment:
-      VITE_API_BASE_URL: http://localhost:8000
-      VITE_LOCAL_DEMO: "true"
-    depends_on:
-      - backend
-    command: ["npm", "run", "dev", "--", "--host", "0.0.0.0"]
 
 volumes:
   postgres_data:
-  warehouse_data:
-
-networks:
-  caliper:
-    driver: bridge
-    driver_opts:
-      com.docker.network.bridge.enable_ip_masquerade: "false"
+  caliper_data:

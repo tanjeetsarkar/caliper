@@ -33,6 +33,7 @@ async def test_real_mcp_client_uses_governed_catalog_glossary_and_query_tools(
             subject="mcp-user",
             scopes=["mcp:connect", "catalog:read", "query:execute"],
         )
+        live_version = (await query_app.state.query_executor.semantic()).semantic_version
         async with mcp_app.router.lifespan_context(mcp_app):
             async with httpx.AsyncClient(headers=token_headers) as http_client:
                 async with streamable_http_client(
@@ -53,9 +54,7 @@ async def test_real_mcp_client_uses_governed_catalog_glossary_and_query_tools(
                             {"search": "orders"},
                         )
                         assert catalog.structuredContent is not None
-                        assert catalog.structuredContent["semantic_version"] == (
-                            semantic_loader.semantic_version
-                        )
+                        assert catalog.structuredContent["semantic_version"] == live_version
                         assert catalog.structuredContent["models"][0]["name"] == "orders"
 
                         glossary = await client.call_tool(
@@ -77,8 +76,9 @@ async def test_real_mcp_client_uses_governed_catalog_glossary_and_query_tools(
                         )
                         assert query.structuredContent is not None
                         assert query.structuredContent["data"]["schema"][0]["name"] == "revenue"
-                        assert query.structuredContent["provenance"]["semantic_version"] == (
-                            semantic_loader.semantic_version
+                        assert (
+                            query.structuredContent["provenance"]["semantic_version"]
+                            == live_version
                         )
     finally:
         server.should_exit = True

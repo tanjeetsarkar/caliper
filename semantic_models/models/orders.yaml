@@ -10,6 +10,7 @@ model:
   grain: one_row_per_order
   primary_key: order_id
   default_time_dimension: order_date
+  as_of_column: order_date
   freshness:
     timestamp_column: order_date
     max_staleness_minutes: 1440

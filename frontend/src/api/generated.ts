@@ -348,6 +348,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/spreadsheets/refresh-code": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create Spreadsheet Refresh Code */
+        post: operations["create_spreadsheet_refresh_code_api_v1_spreadsheets_refresh_code_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/spreadsheets/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Refresh Spreadsheet */
+        post: operations["refresh_spreadsheet_api_v1_spreadsheets_refresh_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/exports/csv": {
         parameters: {
             query?: never;
@@ -382,6 +416,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/slo/security-canary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Execute Security Canary */
+        post: operations["execute_security_canary_api_v1_slo_security_canary_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/slo": {
         parameters: {
             query?: never;
@@ -393,6 +444,57 @@ export interface paths {
         get: operations["get_slo_health_api_v1_slo_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/semantic-releases": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Semantic Releases */
+        get: operations["list_semantic_releases_api_v1_semantic_releases_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/semantic-releases/{draft_id}/files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Semantic Release Files */
+        get: operations["semantic_release_files_api_v1_semantic_releases__draft_id__files_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/semantic-releases/{draft_id}/activate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Activate Semantic Release */
+        post: operations["activate_semantic_release_api_v1_semantic_releases__draft_id__activate_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -514,7 +616,9 @@ export interface components {
              * Aggregation
              * @enum {string}
              */
-            aggregation: "sum" | "avg";
+            aggregation: "sum" | "avg" | "ratio";
+            /** Denominator Metric */
+            denominator_metric?: string | null;
             /** Owner */
             owner: string;
             /** Stakeholder Summary */
@@ -573,11 +677,21 @@ export interface components {
              * Event Type
              * @enum {string}
              */
-            event_type: "dashboard_view" | "insight" | "spinner_abandonment";
+            event_type: "dashboard_view" | "insight" | "spinner_abandonment" | "session_closed" | "tile_view";
             /** Model Name */
             model_name?: string | null;
             /** Duration Ms */
             duration_ms?: number | null;
+            /** Dashboard Id */
+            dashboard_id?: string | null;
+            /** Session Id */
+            session_id?: string | null;
+            /** Insight Kind */
+            insight_kind?: ("dwell" | "drilldown" | "annotation") | null;
+            /** Tile Id */
+            tile_id?: string | null;
+            /** Spinner Active */
+            spinner_active?: boolean | null;
         };
         /** Provenance */
         Provenance: {
@@ -842,10 +956,23 @@ export interface components {
             can_create_dashboard: boolean;
             /** Can Add Annotation */
             can_add_annotation: boolean;
+            /**
+             * Can Run Security Canary
+             * @default false
+             */
+            can_run_security_canary: boolean;
         };
         /** SnapshotCreate */
         SnapshotCreate: {
             intent: components["schemas"]["QueryIntent"];
+        };
+        /** SpreadsheetRefresh */
+        SpreadsheetRefresh: {
+            /**
+             * Code
+             * Format: password
+             */
+            code: string;
         };
         /** TimeRange */
         TimeRange: {
@@ -1698,6 +1825,76 @@ export interface operations {
             };
         };
     };
+    create_spreadsheet_refresh_code_api_v1_spreadsheets_refresh_code_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["QueryIntent"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    refresh_spreadsheet_api_v1_spreadsheets_refresh_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SpreadsheetRefresh"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     export_csv_api_v1_exports_csv_post: {
         parameters: {
             query?: never;
@@ -1775,6 +1972,28 @@ export interface operations {
             };
         };
     };
+    execute_security_canary_api_v1_slo_security_canary_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
     get_slo_health_api_v1_slo_get: {
         parameters: {
             query?: never;
@@ -1793,6 +2012,94 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+        };
+    };
+    list_semantic_releases_api_v1_semantic_releases_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    }[];
+                };
+            };
+        };
+    };
+    semantic_release_files_api_v1_semantic_releases__draft_id__files_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                draft_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    activate_semantic_release_api_v1_semantic_releases__draft_id__activate_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                draft_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: string;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

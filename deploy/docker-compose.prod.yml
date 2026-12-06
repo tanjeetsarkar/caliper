@@ -1,0 +1,41 @@
+# Production example. Copy deploy/.env.production.example to deploy/.env, fill it in, then:
+#   docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env up -d
+# Put a TLS-terminating reverse proxy (Caddy, nginx, a cloud load balancer) in front of
+# port 8000. See docs/guides/deploy-production.md.
+services:
+  postgres:
+    # Remove this service if you use a managed PostgreSQL and point METADATA_DB_URL at it.
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: caliper_meta
+      POSTGRES_USER: caliper
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U caliper -d caliper_meta"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  caliper:
+    image: ${CALIPER_IMAGE:-caliper:latest}
+    build: ..
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      ENV: production
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - caliper_data:/data
+      # Read-only deploy key for SSH Git remotes (set GIT_SSH_KEY_PATH=/run/secrets/git_key).
+      - ${GIT_SSH_KEY_FILE:-/dev/null}:/run/secrets/git_key:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
+  caliper_data:

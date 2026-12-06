@@ -11,6 +11,7 @@ from pydantic import ValidationError
 
 from app.adapters.duckdb_adapter import DuckDBAdapter, _DuckDBExecution
 from app.adapters.postgres_adapter import PostgresAdapter
+from app.core.cancellation import CancellationObservation, warehouse_cancellation
 from app.core.contracts import QueryIntent, SecurityContext
 from app.router.cache_key import build_cache_key
 from app.router.executor import FreshnessUnavailableError, QueryExecutor
@@ -50,7 +51,7 @@ def test_executor_serves_rollup_and_cache_with_fresh_provenance(
     async def run() -> None:
         adapter = DuckDBAdapter(seeded_database, read_only=True)
         engine = _AuditEngine()
-        executor = QueryExecutor(semantic_loader, adapter, engine, seeded_database)
+        executor = QueryExecutor(semantic_loader, adapter, engine)
         intent = QueryIntent(
             model="cohort_performance",
             metrics=["cohort_loss_or_churn_rate", "active_volume"],
@@ -92,7 +93,7 @@ def test_executor_serves_stale_cache_while_refreshing_generation(
 
     async def run() -> None:
         adapter = DuckDBAdapter(database, read_only=True)
-        executor = QueryExecutor(semantic_loader, adapter, _AuditEngine(), database)
+        executor = QueryExecutor(semantic_loader, adapter, _AuditEngine())
         intent = QueryIntent(
             model="cohort_performance",
             metrics=["cohort_loss_or_churn_rate", "active_volume"],
@@ -146,10 +147,13 @@ def test_stale_refresh_coalesces_and_missing_watermark_fails_closed(
 
     async def run() -> None:
         warehouse = Warehouse()
-        executor = QueryExecutor(semantic_loader, warehouse, _AuditEngine(), seeded_database)
+        executor = QueryExecutor(semantic_loader, warehouse, _AuditEngine())
         generation = "first"
         published = datetime.now(UTC)
-        executor._read_watermark = lambda source: (generation, published, False)
+        async def watermark(*_args):
+            return generation, published, False
+
+        executor._read_watermark = watermark
         context = SecurityContext(subject="analyst", tenant_id="acme_corp")
         intent = QueryIntent(model="orders", metrics=["order_count"])
         await executor.execute(intent, context)
@@ -162,7 +166,7 @@ def test_stale_refresh_coalesces_and_missing_watermark_fails_closed(
         assert fresh.data.columns["order_count"] == [2]
         assert fresh.provenance.freshness_generation == "second"
 
-        def missing(source):
+        async def missing(*_args):
             raise FreshnessUnavailableError("missing watermark")
 
         executor._read_watermark = missing
@@ -175,7 +179,7 @@ def test_stale_refresh_coalesces_and_missing_watermark_fails_closed(
 def test_executor_distinguishes_empty_aggregate_from_zero(semantic_loader, seeded_database) -> None:
     async def run() -> None:
         adapter = DuckDBAdapter(seeded_database, read_only=True)
-        executor = QueryExecutor(semantic_loader, adapter, _AuditEngine(), seeded_database)
+        executor = QueryExecutor(semantic_loader, adapter, _AuditEngine())
         context = SecurityContext(subject="analyst", tenant_id="acme_corp")
         intent = QueryIntent.model_validate(
             {
@@ -203,7 +207,7 @@ def test_query_rejects_changed_generation_during_execution(
             return [{"order_count": 1}]
 
     async def run() -> None:
-        executor = QueryExecutor(semantic_loader, Warehouse(), _AuditEngine(), seeded_database)
+        executor = QueryExecutor(semantic_loader, Warehouse(), _AuditEngine())
         published = datetime.now(UTC)
         watermarks = iter(
             [
@@ -213,7 +217,10 @@ def test_query_rejects_changed_generation_during_execution(
                 ("second", published, False),
             ]
         )
-        executor._read_watermark = lambda source: next(watermarks)
+        async def watermark(*_args):
+            return next(watermarks)
+
+        executor._read_watermark = watermark
         intent = QueryIntent(model="orders", metrics=["order_count"])
         context = SecurityContext(subject="analyst", tenant_id="acme_corp")
         with pytest.raises(FreshnessUnavailableError, match="changed during"):
@@ -242,9 +249,10 @@ def test_watermark_rejects_future_publication(semantic_loader, tmp_path) -> None
         )
     adapter = DuckDBAdapter(database)
     try:
-        executor = QueryExecutor(semantic_loader, adapter, _AuditEngine(), database)
+        executor = QueryExecutor(semantic_loader, adapter, _AuditEngine())
+        model = semantic_loader.get_model("orders")
         with pytest.raises(FreshnessUnavailableError, match="future"):
-            executor._read_watermark("fct_orders")
+            asyncio.run(executor._read_watermark(semantic_loader, model, adapter))
     finally:
         adapter.close()
 
@@ -302,7 +310,12 @@ def test_singleflight_timeout_does_not_cancel_other_waiters(
 
     async def run() -> None:
         adapter = SlowWarehouse()
-        executor = QueryExecutor(semantic_loader, adapter, _AuditEngine(), seeded_database)
+        executor = QueryExecutor(semantic_loader, adapter, _AuditEngine())
+
+        async def no_watermark(*_args):
+            return None
+
+        executor._read_watermark = no_watermark
         context = SecurityContext(subject="analyst", tenant_id="acme_corp")
         base = {
             "model": "orders",
@@ -329,6 +342,8 @@ def test_singleflight_interrupts_operation_after_all_waiters_leave() -> None:
         flight: SingleFlight[int] = SingleFlight()
         started = asyncio.Event()
         interrupted = asyncio.Event()
+        owner_observation = CancellationObservation()
+        other_observation = CancellationObservation()
 
         async def operation() -> int:
             started.set()
@@ -336,18 +351,25 @@ def test_singleflight_interrupts_operation_after_all_waiters_leave() -> None:
                 await asyncio.Event().wait()
             finally:
                 interrupted.set()
+                owner_observation.warehouse_interrupted = True
             return 1
 
-        first = asyncio.create_task(flight.run("shared", operation))
+        first = asyncio.create_task(
+            flight.run("shared", operation, cancellation=owner_observation)
+        )
         await started.wait()
-        second = asyncio.create_task(flight.run("shared", operation))
+        second = asyncio.create_task(
+            flight.run("shared", operation, cancellation=other_observation)
+        )
         await asyncio.sleep(0)
         first.cancel()
         await asyncio.gather(first, return_exceptions=True)
         assert not interrupted.is_set()
+        assert not owner_observation.warehouse_interrupted
         second.cancel()
         await asyncio.gather(second, return_exceptions=True)
         assert interrupted.is_set()
+        assert other_observation.warehouse_interrupted
 
     asyncio.run(run())
 
@@ -355,6 +377,8 @@ def test_singleflight_interrupts_operation_after_all_waiters_leave() -> None:
 def test_duckdb_adapter_interrupts_only_cancelled_execution(seeded_database) -> None:
     async def run() -> None:
         adapter = DuckDBAdapter(seeded_database, read_only=True)
+        observation = CancellationObservation()
+        token = warehouse_cancellation.set(observation)
         long_query = asyncio.create_task(
             adapter.execute_cancellable(
                 "SELECT SUM(SQRT(i)) FROM range(1000000000) AS values(i)", {}
@@ -364,6 +388,8 @@ def test_duckdb_adapter_interrupts_only_cancelled_execution(seeded_database) -> 
         long_query.cancel()
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(long_query, timeout=5)
+        warehouse_cancellation.reset(token)
+        assert observation.warehouse_interrupted
         rows = await adapter.execute_cancellable("SELECT 42 AS value", {})
         assert rows == [{"value": 42}]
         adapter.close()
@@ -407,6 +433,57 @@ def test_duckdb_cancellation_before_execution_skips_query(seeded_database) -> No
     handle.cancel()
     with pytest.raises(InterruptedError, match="cancelled"):
         handle.execute("SELECT 1", {})
+
+
+def test_postgres_cancellation_cleans_up_if_control_connection_fails(monkeypatch, caplog) -> None:
+    import asyncpg
+
+    async def run() -> None:
+        started = asyncio.Event()
+        stopped = asyncio.Event()
+
+        class Connection:
+            async def fetchval(self, sql):
+                return 42
+
+            async def fetch(self, sql, *values):
+                started.set()
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    stopped.set()
+
+        class Acquisition:
+            async def __aenter__(self):
+                return Connection()
+
+            async def __aexit__(self, *args):
+                return None
+
+        class Pool:
+            def acquire(self):
+                return Acquisition()
+
+        async def fail_connect(*args, **kwargs):
+            raise OSError("control connection unavailable")
+
+        monkeypatch.setattr(asyncpg, "connect", fail_connect)
+        observation = CancellationObservation()
+        token = warehouse_cancellation.set(observation)
+        try:
+            adapter = PostgresAdapter("postgresql://test", Pool())
+            task = asyncio.create_task(adapter.execute_cancellable("SELECT 1", {}))
+            await started.wait()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, 2)
+            assert stopped.is_set()
+            assert not observation.warehouse_interrupted
+            assert "control connection failed (OSError)" in caplog.text
+        finally:
+            warehouse_cancellation.reset(token)
+
+    asyncio.run(run())
 
 
 def test_lru_cache_expires_and_evicts_oldest_entry() -> None:
@@ -461,3 +538,31 @@ def test_postgres_adapter_renders_parameterized_duckdb_sql() -> None:
     assert "tenant_id = $1" in sql
     assert "origin_month IN ($2, $3)" in sql
     assert values == ["acme", "2025-01-01", "2025-02-01"]
+
+
+def test_sources_without_watermark_report_unknown_freshness(
+    semantic_loader, seeded_database
+) -> None:
+    files = dict(semantic_loader.source_files)
+    files["project.yaml"] = b"data_sources:\n  primary_warehouse:\n    adapter: duckdb\n"
+    semantic = type(semantic_loader).from_files(files)
+
+    async def run() -> None:
+        adapter = DuckDBAdapter(seeded_database, read_only=True)
+        executor = QueryExecutor(semantic, adapter, _AuditEngine())
+        context = SecurityContext(subject="analyst", tenant_id="acme_corp")
+        intent = QueryIntent(
+            model="cohort_performance",
+            metrics=["active_volume"],
+            dimensions=[{"name": "origin_month"}],
+        )
+        first = await executor.execute(intent, context)
+        second = await executor.execute(intent, context)
+        assert first.provenance.freshness_status == "unknown"
+        assert first.provenance.data_freshness_at is None
+        assert not first.provenance.served_via_rollup
+        assert first.state_classification == "data_present"
+        assert second.provenance.cache_status == "hit_fresh"
+        adapter.close()
+
+    asyncio.run(run())

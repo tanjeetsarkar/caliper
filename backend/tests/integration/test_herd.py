@@ -17,12 +17,14 @@ async def test_fifty_cold_api_requests_execute_the_warehouse_once(
             self.executions = 0
 
         async def execute_cancellable(self, sql, parameters):
+            if "source_table" in parameters:  # freshness watermark lookup
+                return await self.adapter.execute_cancellable(sql, parameters)
             await asyncio.sleep(1)
             self.executions += 1
             return await self.adapter.execute_cancellable(sql, parameters)
 
     executor = query_app.state.query_executor
-    warehouse = CountingWarehouse(executor._warehouse)
+    warehouse = CountingWarehouse(query_app.state.demo_warehouse)
     executor._warehouse = warehouse
     subject = f"herd_{uuid.uuid4().hex}"
     headers = authorization(subject=subject)
