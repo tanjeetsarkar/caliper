@@ -95,7 +95,7 @@ async def seed_demo(engine: AsyncEngine) -> None:
                 "type": "text",
                 "markdown": (
                     "**Welcome to Caliper.** Every number here comes from a metric defined "
-                    "in Git. Hover a value to see where it comes from."
+                    "in Git. Press **Explain** on a chart to see where a number comes from."
                 ),
                 "x": 0,
                 "y": 0,

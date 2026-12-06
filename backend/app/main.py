@@ -102,7 +102,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     engine = create_async_engine(config.metadata_db_url, pool_pre_ping=True)
     app.state.metadata_engine = engine
     state = SemanticState(build_repo(config), engine)
-    await state.start()
+    await state.start(demo=not config.semantic_repo_url)
     app.state.semantic_state = state
     registry = WarehouseRegistry(
         duckdb_path=config.duckdb_path,

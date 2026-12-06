@@ -10,3 +10,6 @@ data/*.duckdb
 data/*.wal
 frontend/node_modules/
 frontend/dist/
+data/*.git/
+frontend/test-results/
+frontend/playwright-report/

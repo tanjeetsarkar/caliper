@@ -38,7 +38,7 @@ class Settings(BaseSettings):
     git_https_token: SecretStr | None = None
     semantic_sync_interval: int = Field(default=0, ge=0)
 
-    # Identity
+    # Identity. JWT_SECRET only signs demo sign-in tokens, which are accepted in ENV=local only.
     jwt_secret: SecretStr = SecretStr(_PLACEHOLDER_SECRET)
     jwt_algorithm: str = "HS256"
     oidc_issuer: str | None = None
@@ -98,11 +98,13 @@ class Settings(BaseSettings):
     def require_production_settings(self) -> "Settings":
         if self.environment == "local":
             return self
-        secret = self.jwt_secret.get_secret_value()
-        if secret == _PLACEHOLDER_SECRET or len(secret) < 32:
-            raise ValueError("JWT_SECRET must be a non-placeholder value of at least 32 characters")
         if not self.oidc_issuer:
             raise ValueError("OIDC_ISSUER is required outside local development (ENV=local)")
+        if not self.oidc_audience:
+            raise ValueError(
+                "OIDC_AUDIENCE is required outside local development, so tokens issued "
+                "for other applications are rejected"
+            )
         if not self.semantic_repo_url:
             raise ValueError("SEMANTIC_REPO_URL is required outside local development")
         return self

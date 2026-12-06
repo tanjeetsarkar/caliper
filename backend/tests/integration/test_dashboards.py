@@ -206,3 +206,43 @@ async def test_dashboard_export_imports_into_another_tenant_with_new_charts(
                 "/api/v1/dashboards/import", headers=globex, json={"yaml": "format: other"}
             )
         ).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_hand_written_dashboard_files_can_use_short_chart_refs(
+    query_app, authorization
+) -> None:
+    analyst = authorization(subject=f"writer_{uuid.uuid4().hex[:8]}", role="analyst")
+    document = {
+        "format": "caliper/dashboard@1",
+        "title": "Hand written",
+        "definition": {
+            "tabs": [
+                {
+                    "id": "main",
+                    "title": "Overview",
+                    "items": [
+                        {"id": "trend", "type": "chart", "chart_id": "c1",
+                         "x": 0, "y": 0, "w": 6, "h": 6},
+                    ],
+                }
+            ]
+        },
+        "charts": [{"ref": "c1", **_chart()}],
+    }
+    async with AsyncClient(
+        transport=ASGITransport(app=query_app), base_url="http://test"
+    ) as client:
+        imported = await client.post(
+            "/api/v1/dashboards/import", headers=analyst, json={"yaml": yaml.safe_dump(document)}
+        )
+        assert imported.status_code == 201, imported.text
+        result = imported.json()
+        assert result["definition"]["tabs"][0]["items"][0]["chart_id"] == result["charts"][0]["id"]
+
+        document["definition"]["tabs"][0]["items"][0]["chart_id"] = "missing"
+        rejected = await client.post(
+            "/api/v1/dashboards/import", headers=analyst, json={"yaml": yaml.safe_dump(document)}
+        )
+        assert rejected.status_code == 422
+        assert "not in the file" in rejected.text

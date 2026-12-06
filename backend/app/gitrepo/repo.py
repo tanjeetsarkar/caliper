@@ -390,6 +390,10 @@ def seed_bare_repository(
         "GIT_AUTHOR_EMAIL": "demo@caliper.local",
         "GIT_COMMITTER_NAME": "Caliper demo",
         "GIT_COMMITTER_EMAIL": "demo@caliper.local",
+        # Fixed dates make the commit id depend only on the content, so a re-seeded demo
+        # repository keeps the version that is already live in the database.
+        "GIT_AUTHOR_DATE": "2024-01-01T00:00:00+0000",
+        "GIT_COMMITTER_DATE": "2024-01-01T00:00:00+0000",
     }
     commit = repo._git(
         "commit-tree", tree, "-F", "-", env=identity,

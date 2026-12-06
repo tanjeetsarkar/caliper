@@ -91,11 +91,18 @@ class _Inspector:
         self.state = state
         self.repo: GitRepo = state.repo
         self.live = live
+        # False when the live commit is missing from Git (e.g. history was rewritten);
+        # every other commit is then compared with an empty repository.
+        self.live_known = self.repo.resolve(live) is not None
         self._live_bundle: SemanticLoader | None = None
 
-    async def live_bundle(self) -> SemanticLoader:
-        if self._live_bundle is None:
-            self._live_bundle = await self.state.load(self.live)
+    @property
+    def base(self) -> str | None:
+        return self.live if self.live_known else None
+
+    async def live_bundle(self) -> SemanticLoader | None:
+        if self._live_bundle is None and self.live_known:
+            self._live_bundle, _ = await self.bundle(self.live)
         return self._live_bundle
 
     async def bundle(self, sha: str) -> tuple[SemanticLoader | None, list[str]]:
@@ -107,7 +114,7 @@ class _Inspector:
     async def regulated_change(self, sha: str, bundle: SemanticLoader | None) -> bool:
         if sha == self.live:
             return False
-        changes = await asyncio.to_thread(self.repo.diff, self.live, sha)
+        changes = await asyncio.to_thread(self.repo.diff, self.base, sha)
         changed = {change.path for change in changes}
         if not changed:
             return False
@@ -155,7 +162,9 @@ async def _version(
         state = "live"
         bundle = await inspector.live_bundle()
     else:
-        older = await asyncio.to_thread(inspector.repo.is_ancestor, commit.sha, inspector.live)
+        older = inspector.live_known and await asyncio.to_thread(
+            inspector.repo.is_ancestor, commit.sha, inspector.live
+        )
         state = "previous" if older else "available"
         if validate or state == "available":
             bundle, errors = await inspector.bundle(commit.sha)
@@ -258,7 +267,7 @@ async def version_diff(
     try:
         resolved = await asyncio.to_thread(state.repo.resolve_sha, sha)
         live = await state.live_sha()
-        base: str | None = live
+        base: str | None = live if await asyncio.to_thread(state.repo.resolve, live) else None
         if resolved == live:
             base = await asyncio.to_thread(state.repo.resolve, f"{resolved}^")
         changes = await asyncio.to_thread(state.repo.diff, base, resolved)

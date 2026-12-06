@@ -89,7 +89,7 @@ class WarehouseRegistry:
         kind = config.get("adapter", "duckdb")
         url = self._env.get(env_var_for(name), "").strip()
         if kind == "duckdb":
-            path = url.removeprefix("duckdb:///").removeprefix("duckdb://") or self._duckdb_path
+            path = url.removeprefix("duckdb://") or self._duckdb_path
             if not os.path.isfile(path):
                 raise ModelValidationError(
                     f"DuckDB file for data source '{name}' was not found: {path}"

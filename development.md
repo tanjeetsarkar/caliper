@@ -1,81 +1,91 @@
-# Development guide
+# Developer guide
 
-Start with the [local quickstart](docs/quickstart.md). This guide describes
-working on the application rather than deploying it.
+For people changing Caliper itself. To *use* or *deploy* it, start with the
+[README](README.md).
 
-## Prerequisites and setup
+## Set up
 
-Use Docker Compose, GNU Make, Python 3.12+, and Node.js 22.12+. The default
-Compose ports are loopback-only: PostgreSQL 5432, API 8000, and frontend 5173.
-Check for an existing stack before starting or stopping anything.
+You need Docker, GNU Make, Python 3.12+ and Node.js 22+.
 
-For host-side checks, from the repository root:
-
-```sh
-python3 -m venv .venv
-. .venv/bin/activate
-python -m pip install -e './backend[dev]'
-cd frontend
-npm ci
-cd ..
+```bash
+python3 -m venv .venv && . .venv/bin/activate
+pip install -e './backend[dev]'
+(cd frontend && npm ci)
+cp -n .env.example backend/.env      # optional; defaults work for local development
 ```
 
-Copy `.env.example` to `.env` only if `.env` does not already exist. Compose
-uses its own service-network database URL and data volumes. `make up` builds
-images, applies Alembic migrations, and initializes a missing demo warehouse.
-Frontend dependency changes require an image rebuild; the source mount does
-not replace installed dependencies.
+Run each part with hot reload, in three terminals:
+
+```bash
+make dev-db         # PostgreSQL on 127.0.0.1:5432
+make dev-backend    # migrations, demo warehouse, API on :8000
+make dev-frontend   # web app on http://localhost:5173 (proxies /api to :8000)
+```
+
+With `SEMANTIC_REPO_URL` empty, the backend creates a local demo Git repository from
+[semantic_models](semantic_models) at `data/semantic-demo.git` on first start. To try a
+metric change, use it like any remote: `git clone data/semantic-demo.git /tmp/metrics`,
+edit, commit, `git push`, then **Changes** → **Sync** → **Make live** in the app.
 
 ## Project map
 
 | Area | Location |
 | --- | --- |
-| FastAPI endpoints and MCP | [backend/app/api](backend/app/api) |
-| Contracts, policy, semantics, query router | [backend/app](backend/app) |
-| PostgreSQL migrations | [backend/alembic/versions](backend/alembic/versions) |
-| Platform semantic models | [semantic_models](semantic_models) |
-| React dashboard and governance workspace | [frontend/src](frontend/src) |
-| User-operated spreadsheet scripts | [integrations](integrations) |
-| Product, operating, and historical design docs | [docs](docs) |
+| HTTP API and MCP server | [backend/app/api](backend/app/api) |
+| Sign-in and roles | [backend/app/gateway](backend/app/gateway) |
+| Metric YAML, compiler, security rules | [backend/app/semantic](backend/app/semantic) |
+| Git access (plain `git` subprocesses) | [backend/app/gitrepo](backend/app/gitrepo) |
+| Query execution, cache, jobs | [backend/app/router](backend/app/router) |
+| Warehouse adapters | [backend/app/adapters](backend/app/adapters) |
+| Database migrations | [backend/alembic/versions](backend/alembic/versions) |
+| Web app pages | [frontend/src/pages](frontend/src/pages) |
+| Dashboard grid, filters, editing | [frontend/src/dashboard](frontend/src/dashboard) |
+| Chart types (one plugin each) | [frontend/src/viz/plugins](frontend/src/viz/plugins) |
+| Packaging | [Dockerfile](Dockerfile), [deploy](deploy) |
 
-Changes to API contracts should update dependent callers and regenerate
-`frontend/src/api/generated.ts` with `make types` while the intended backend is
-running at `http://localhost:8000`. Review the generated diff.
+Module boundaries are enforced by `lint-imports` (see `backend/pyproject.toml`).
 
-## Validation
+## Common changes
 
-```sh
-make test                 # PostgreSQL integration tests skip without a test URL
-make test-frontend
-make check                # Ruff, mypy, import-linter, ESLint, TypeScript/Vite
+- **API change**: update the route and its Pydantic models, then, with the backend
+  running, `make types` to regenerate `frontend/src/api/generated.ts`. Review the diff.
+- **Database change**: add an Alembic migration in `backend/alembic/versions` and a test
+  in `backend/tests/integration/test_migrations.py`.
+- **New chart type**: add a plugin in `frontend/src/viz/plugins`, register it in
+  `frontend/src/viz/registry.ts`, and add the type to `VizType` in
+  `backend/app/api/v1/charts.py`.
+- **New warehouse**: implement the adapter interface in `backend/app/adapters` and add it
+  to the registry.
+- **UI**: follow the [UX guidelines](docs/ux-guidelines.md): plain words, one dialog
+  pattern, keyboard access for everything.
+
+## Tests
+
+```bash
+make test             # backend unit tests; integration tests skip without a database
+make test-frontend    # web app unit and accessibility tests
+make check            # ruff, mypy, import-linter, ESLint, TypeScript build
 ```
 
-For database-backed tests, use a **test-only** PostgreSQL database and account
-permitted to create and drop schemas. Set `CALIPER_TEST_DATABASE_URL` to an
-asyncpg SQLAlchemy URL, then run:
+Integration tests need a **disposable** PostgreSQL database whose user may create and
+drop schemas:
 
-```sh
+```bash
+export CALIPER_TEST_DATABASE_URL=postgresql+asyncpg://test:test@localhost:55432/caliper_test
 make test-integration
-make sim-herd
-make sim-cancel
 ```
 
-Tests create unique schemas and temporary DuckDB databases. They do not require
-resetting the Compose application database. `make test-security` and
-`make test-analytics` run focused canaries. Do not interpret skipped integration
-tests as a pass. `make sim-slow` and `make sim-normal` recreate the default
-Compose backend; avoid them on a shared environment.
+Browser tests run against a running Caliper (for example `make demo`):
 
-Run `docker compose config --quiet` to validate configuration and
-`git diff --check` to check whitespace. The chart bundle is lazy loaded and
-Vite may report its size warning.
+```bash
+(cd frontend && npx playwright install chromium)
+CALIPER_E2E_BASE_URL=http://127.0.0.1:8000 make test-e2e
+```
 
-## Development safety
+Skipped integration tests are not a pass. Vite's chunk-size warning is expected.
 
-`make down` preserves data volumes. `make seed` replaces warehouse tables and
-must only be used with a disposable warehouse. The local demo issuer is
-enabled only with `ENV=local`; never use it for production. The Compose network
-has external masquerading disabled, so a real GitHub integration requires an
-appropriately networked deployment. Do not commit credentials or refresh
-codes. See [architecture](docs/architecture.md) and
-[operations](docs/operations.md) for release and trust boundaries.
+## Safety
+
+- `make seed` replaces the demo warehouse tables; only use it on a disposable warehouse.
+- Demo sign-in only works with `ENV=local`. Never expose a local-mode instance.
+- Don't commit `.env` files, deploy keys or tokens.

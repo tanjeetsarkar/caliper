@@ -217,3 +217,73 @@ async def test_csv_export_needs_the_export_permission(query_app, authorization) 
         rows = list(csv.reader(io.StringIO(exported.text)))
         assert len(rows) == 2
         assert float(rows[1][0]) > 0
+
+
+@pytest.mark.asyncio
+async def test_a_replica_fetches_a_version_made_live_elsewhere(
+    query_app, metadata_engine, semantic_remote, tmp_path
+) -> None:
+    from app.gitrepo import GitRepo
+    from app.semantic.state import SemanticState
+
+    replica = SemanticState(
+        GitRepo(tmp_path / "replica.git", str(semantic_remote), root="semantic_models"),
+        metadata_engine,
+        ttl_seconds=0,
+    )
+    await replica.start()
+    orders = (MODELS / "models" / "orders.yaml").read_bytes()
+    sha = await _push_to_main(
+        query_app,
+        {"models/orders.yaml": orders.replace(b"Multi-tenant", b"Replicated")},
+        "Reword the orders description",
+        "Someone",
+    )
+    await query_app.state.semantic_state.make_live(sha, "sam")
+
+    semantic = await replica.current()
+    assert semantic.semantic_version == sha
+    assert "Replicated" in semantic.get_model("orders")["model"]["description"]
+
+
+@pytest.mark.asyncio
+async def test_a_missing_live_commit_can_be_replaced_from_changes(
+    query_app, metadata_engine, authorization
+) -> None:
+    from sqlalchemy import text
+
+    state = query_app.state.semantic_state
+    head = await asyncio.to_thread(state.repo.head)
+    async with metadata_engine.begin() as connection:
+        await connection.execute(
+            text("UPDATE semantic_state SET live_sha = :sha WHERE id = 1"), {"sha": "ab" * 20}
+        )
+    state._bundles.clear()
+    await state.start()
+
+    steward = authorization(subject="sam", role="steward")
+    async with AsyncClient(
+        transport=ASGITransport(app=query_app), base_url="http://test"
+    ) as client:
+        listing = await client.get("/api/v1/versions", headers=steward)
+        assert listing.status_code == 200, listing.text
+        assert head in {v["sha"] for v in listing.json()["versions"]}
+        made_live = await client.post(f"/api/v1/versions/{head}/make-live", headers=steward)
+        assert made_live.status_code == 200, made_live.text
+    assert (await state.current()).semantic_version == head
+
+
+@pytest.mark.asyncio
+async def test_a_recreated_demo_repository_makes_its_newest_commit_live(
+    query_app, metadata_engine
+) -> None:
+    from sqlalchemy import text
+
+    state = query_app.state.semantic_state
+    async with metadata_engine.begin() as connection:
+        await connection.execute(
+            text("UPDATE semantic_state SET live_sha = :sha WHERE id = 1"), {"sha": "cd" * 20}
+        )
+    await state.start(demo=True)
+    head = await asyncio.to_thread(state.repo.head)
+    assert (await state.current()).semantic_version == head

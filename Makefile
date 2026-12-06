@@ -1,54 +1,54 @@
-.PHONY: up down logs seed types test test-security test-analytics test-integration \
-	test-frontend sim-herd sim-cancel sim-slow sim-normal check require-test-db
+.PHONY: help demo down logs dev-db dev-backend dev-frontend seed types validate \
+	test test-integration test-frontend test-e2e check require-test-db
 
-up:
+help: ## Show the available commands
+	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-17s %s\n", $$1, $$2}'
+
+demo: ## Run the full demo in Docker at http://localhost:8000
 	docker compose up --build
 
-down:
+down: ## Stop the demo
 	docker compose down
 
-logs:
+logs: ## Follow the demo logs
 	docker compose logs -f
 
-seed:
+dev-db: ## Start only PostgreSQL for local development
+	docker compose up -d postgres
+
+dev-backend: ## Run the API with auto-reload on :8000 (needs dev-db)
+	cd backend && alembic upgrade head && \
+		(test -f ../data/local_warehouse.duckdb || python -m app.scripts.seed_local_data) && \
+		uvicorn app.main:app --reload --port 8000
+
+dev-frontend: ## Run the web app with hot reload on :5173 (proxies /api to :8000)
+	cd frontend && npm run dev
+
+seed: ## Recreate the demo warehouse
 	cd backend && python -m app.scripts.seed_local_data
 
-types:
-	cd frontend && mkdir -p src/api && npm run types -- http://localhost:8000/openapi.json -o src/api/generated.ts
+validate: ## Check the metric definitions in ./semantic_models
+	cd backend && python -m app.cli validate ../semantic_models
 
-test:
-	cd backend && python -m pytest
-
-test-security:
-	cd backend && python -m pytest tests/security
-
-test-analytics:
-	cd backend && python -m pytest tests/analytics
+types: ## Regenerate TypeScript API types (needs the API running)
+	cd frontend && npm run types -- http://localhost:8000/openapi.json -o src/api/generated.ts
 
 require-test-db:
 	@test -n "$${CALIPER_TEST_DATABASE_URL:-}" || \
 		{ echo "Set CALIPER_TEST_DATABASE_URL to a PostgreSQL test database." >&2; exit 1; }
 
-test-integration: require-test-db
-	cd backend && python -m pytest -q -s tests/integration
+test: ## Backend tests (integration tests run when CALIPER_TEST_DATABASE_URL is set)
+	cd backend && python -m pytest -q
 
-test-frontend:
+test-integration: require-test-db ## Backend tests against PostgreSQL
+	cd backend && python -m pytest -q tests/integration
+
+test-frontend: ## Web app unit and accessibility tests
 	cd frontend && npm test
 
-sim-herd: require-test-db
-	cd backend && python -m pytest -q -s tests/integration/test_herd.py
+test-e2e: ## Browser tests against a running Caliper (CALIPER_E2E_BASE_URL)
+	cd frontend && npm run test:e2e
 
-sim-cancel: require-test-db
-	cd backend && CHAOS_LATENCY_MS=2000 python -m pytest -q -s tests/integration/test_cancellation.py
-
-sim-slow:
-	@echo "Recreating the local backend with 2500 ms warehouse delay; restore with make sim-normal."
-	CHAOS_LATENCY_MS=2500 docker compose up -d --no-deps --force-recreate backend
-
-sim-normal:
-	@echo "Restoring the backend using the configured CHAOS_LATENCY_MS from your environment/.env."
-	docker compose up -d --no-deps --force-recreate backend
-
-check:
+check: ## Lint, type-check and build everything
 	cd backend && ruff check app tests && mypy app && lint-imports
 	cd frontend && npm run lint && npm run build

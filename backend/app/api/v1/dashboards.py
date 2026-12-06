@@ -394,15 +394,31 @@ async def import_dashboard(
     raw_charts = document.get("charts") or []
     if not isinstance(raw_charts, list) or not all(isinstance(c, dict) for c in raw_charts):
         raise HTTPException(status_code=422, detail="'charts' must be a list of charts")
+    # Refs may be any text (exports use the old chart ids); stand-in UUIDs let the
+    # definition validate before the charts exist.
+    placeholders = {str(item.get("ref", "")): str(uuid.uuid4()) for item in raw_charts}
+    raw_definition = document.get("definition") or {}
+    if isinstance(raw_definition, dict):
+        for tab in raw_definition.get("tabs") or []:
+            for item in tab.get("items") or [] if isinstance(tab, dict) else []:
+                if isinstance(item, dict) and item.get("chart_id") is not None:
+                    ref = str(item["chart_id"])
+                    if ref not in placeholders:
+                        raise HTTPException(
+                            status_code=422,
+                            detail=f"Item {item.get('id')} uses a chart that is not in the file",
+                        )
+                    item["chart_id"] = placeholders[ref]
     try:
         charts = [
-            (str(item.get("ref", "")), ChartWrite.model_validate(item)) for item in raw_charts
+            (placeholders[str(item.get("ref", ""))], ChartWrite.model_validate(item))
+            for item in raw_charts
         ]
         header = DashboardCreate.model_validate(
             {
                 "title": document.get("title"),
                 "description": document.get("description") or "",
-                "definition": document.get("definition") or {},
+                "definition": raw_definition,
             }
         )
     except ValidationError as exc:
@@ -419,11 +435,6 @@ async def import_dashboard(
         for tab in definition["tabs"]:
             for item in tab["items"]:
                 if item.get("chart_id"):
-                    if item["chart_id"] not in mapping:
-                        raise HTTPException(
-                            status_code=422,
-                            detail=f"Item {item['id']} uses a chart that is not in the file",
-                        )
                     item["chart_id"] = mapping[item["chart_id"]]
         dashboard_id = await _insert(
             connection,
